@@ -66,7 +66,7 @@ export function LoginPage({ onNavigate }: LoginPageProps) {
             (e.currentTarget as HTMLElement).style.visibility = 'hidden';
           }}
         />
-        <p className="tag">BOOK · TRAIN · PLAY</p>
+        <p className="auth-tagline">BOOK · TRAIN · PLAY</p>
 
         <section className="auth-card">
           <h1>أهلاً بيك في رابونا</h1>

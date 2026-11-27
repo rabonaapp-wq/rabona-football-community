@@ -78,12 +78,11 @@ export function Navigation({
             className="brand"
             onClick={() => onNavigate('home')}
           >
-            RABON<b>A</b>
-            <span className="slashes" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
+            <img
+              src="/images/logo.png"
+              alt="Rabona"
+              style={{ width: 44, height: 44, objectFit: 'contain' }}
+            />
           </button>
 
           <nav className="dnav">
@@ -97,7 +96,7 @@ export function Navigation({
             </button>
             <button
               type="button"
-              className={currentPage === 'academies' ? 'on' : ''}
+              className={currentPage === 'academies' || currentPage === 'academy' ? 'on' : ''}
               onClick={() => onNavigate('academies')}
             >
               <Icon name="cap" />
@@ -121,20 +120,21 @@ export function Navigation({
             </button>
             <button
               type="button"
-              className={currentPage === 'profile' ? 'on' : ''}
-              onClick={() => onNavigate('profile')}
+              onClick={() => onNavigate('store', { openOrders: true })}
             >
-              <Icon name="user" />
-              حسابي
+              <Icon name="rec" />
+              طلباتي
             </button>
-            <button
-              type="button"
-              className={currentPage === 'settings' ? 'on' : ''}
-              onClick={() => onNavigate('settings')}
-            >
-              <Icon name="gear" />
-              الإعدادات
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                className={currentPage === 'admin' ? 'on' : ''}
+                onClick={() => onNavigate('admin')}
+              >
+                <Icon name="whistle" />
+                الإدارة
+              </button>
+            )}
           </nav>
 
           <label className="dsearch">
@@ -158,6 +158,22 @@ export function Navigation({
 
           <button
             type="button"
+            className="ib top-cart"
+            aria-label={`السلة${cartCount ? `، ${cartCount} عنصر` : ''}`}
+            onClick={() => {
+              if (currentPage === 'store') {
+                window.dispatchEvent(new Event('rabona_open_cart'));
+              } else {
+                onNavigate('store', { openCart: true });
+              }
+            }}
+          >
+            <Icon name="cart" />
+            {cartCount > 0 && <span className="top-action-count">{cartCount}</span>}
+          </button>
+
+          <button
+            type="button"
             className="ib top-store"
             aria-label="المتجر"
             style={currentPage === 'store' ? { color: 'var(--green)' } : {}}
@@ -174,6 +190,11 @@ export function Navigation({
             onClick={() => onNavigate('notifications')}
           >
             <Icon name="bell" />
+            {unreadCount > 0 && (
+              <span className="top-action-count">
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -227,7 +248,7 @@ export function Navigation({
           </button>
           <button
             type="button"
-            className={currentPage === 'academies' ? 'on' : ''}
+            className={currentPage === 'academies' || currentPage === 'academy' ? 'on' : ''}
             onClick={() => onNavigate('academies')}
           >
             <Icon name="cap" />
@@ -277,12 +298,11 @@ export function Navigation({
           className="brand"
           onClick={() => onNavigate('home')}
         >
-          RABON<b>A</b>
-          <span className="slashes" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
+          <img
+            src="/images/logo.png"
+            alt="Rabona"
+            style={{ width: 72, height: 72, objectFit: 'contain' }}
+          />
         </button>
 
         <nav>

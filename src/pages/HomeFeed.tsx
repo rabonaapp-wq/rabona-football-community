@@ -17,7 +17,6 @@ import {
 } from 'firebase/firestore';
 import { Icon } from '../components/Icons';
 import { Avatar } from '../components/Avatar';
-import { PitchArt } from '../components/PitchArt';
 import { PageId } from '../components/Navigation';
 import { db } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
@@ -421,7 +420,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     const authorName = userProfile?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'كابتن';
     const authorPhoto = userProfile?.photoURL || authUser?.photoURL || '';
     const role = userProfile?.role || 'player';
-    const repostText = `🔄 مشاركة منشور من ${p.n}:\n"${p.txt}"`;
+    const repostText = `مشاركة منشور من ${p.n}:\n"${p.txt}"`;
 
     const newPostData = {
       id: postId,
@@ -498,14 +497,6 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
       handleCopyPostLink();
     }
   };
-
-  const suggestedAcademies: { n: string; price: number; seed: number; id: number }[] = (() => {
-    try {
-      const s = JSON.parse(localStorage.getItem('rabona_academies') || '[]');
-      if (Array.isArray(s)) return s.slice(0, 3);
-    } catch {}
-    return [];
-  })();
 
   const activeDisplayName =
     userProfile?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'حسابي';
@@ -648,6 +639,9 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
         : []),
     ...stories.filter((story) => story.authorUid !== (authUser?.uid || userProfile?.uid)),
   ];
+  const ownStoryCard = storyCards.find(
+    (story) => story.authorUid === (authUser?.uid || userProfile?.uid)
+  );
   const activeStoryIndex = activeStory
     ? storyCards.findIndex((story) => story.id === activeStory.id)
     : -1;
@@ -674,77 +668,66 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
       {/* ── Feed Section ── */}
       <main className="feed">
         {/* Stories row */}
-        <div className="stories">
-          {storyCards.map((story) => {
-            const isOwnStory = story.authorUid === (authUser?.uid || userProfile?.uid);
-            const seen = isOwnStory
-              ? Boolean(ownStory?.seen)
-              : localStorage.getItem(`rabona_story_seen_${authUser?.uid || 'guest'}_${story.id}`) === '1';
-
-            return (
+        <section className="story-panel">
+          <header className="story-head">
+            <h2>القصص</h2>
+          </header>
+          <div className="stories">
+            <div className="story-tile story-tile-own">
               <button
                 type="button"
-                key={story.id}
-                onClick={() => handleStoryClick(story)}
-                className="st"
-                title={isOwnStory ? 'مشاهدة قصتك' : `مشاهدة ستوري ${story.authorName}`}
+                className="story-tile-button"
+                onClick={() => ownStoryCard ? handleStoryClick(ownStoryCard) : storyUploadRef.current?.click()}
+                aria-label={ownStoryCard ? 'مشاهدة قصتك' : 'إنشاء قصة'}
               >
-                <div className={`ring ${seen ? 'seen' : ''}`}>
-                  <Avatar name={story.authorName} seed={1} size={64} img={story.image || story.authorPhoto} />
-                  {isOwnStory && (
-                    <span
-                      className="story-add"
-                      role="button"
-                      tabIndex={0}
-                      aria-label="إضافة ستوري"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        storyUploadRef.current?.click();
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          storyUploadRef.current?.click();
-                        }
-                      }}
-                    >
-                      +
-                    </span>
+                <div className="story-tile-photo">
+                  {(ownStoryCard?.image || activePhoto) && (
+                    <img src={ownStoryCard?.image || activePhoto} alt="" />
                   )}
+                  <Avatar name={activeDisplayName} seed={1} size={38} img={activePhoto} />
                 </div>
-                <span className="n">{isOwnStory ? 'قصتك' : story.authorName}</span>
+                <span className="story-tile-name">{ownStoryCard ? 'قصتك' : 'إنشاء قصة'}</span>
               </button>
-            );
-          })}
-          {!storyCards.length && (
-            <button type="button" onClick={() => onNavigate('profile')} className="st" title="عرض ملفي الشخصي">
-              <div className="ring empty">
-                <Avatar name={activeDisplayName} seed={1} size={64} img={activePhoto} />
-                <span
-                  className="story-add"
-                  role="button"
-                  tabIndex={0}
-                  aria-label="إضافة ستوري"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    storyUploadRef.current?.click();
-                  }}
-                >
-                  +
-                </span>
-              </div>
-              <span className="n">قصتك</span>
-            </button>
-          )}
-          <input
-            ref={storyUploadRef}
-            type="file"
-            accept="image/*"
-            onChange={handleStoryUpload}
-            hidden
-          />
-        </div>
+              <button
+                type="button"
+                className="story-tile-add"
+                aria-label="إضافة قصة"
+                onClick={() => storyUploadRef.current?.click()}
+              >
+                <Icon name="plus" />
+              </button>
+            </div>
+
+            {storyCards
+              .filter((story) => story.id !== ownStoryCard?.id)
+              .map((story) => {
+                const seen = localStorage.getItem(
+                  `rabona_story_seen_${authUser?.uid || 'guest'}_${story.id}`
+                ) === '1';
+                return (
+                  <button
+                    type="button"
+                    key={story.id}
+                    onClick={() => handleStoryClick(story)}
+                    className={`story-tile ${seen ? 'seen' : ''}`}
+                    title={`مشاهدة ستوري ${story.authorName}`}
+                  >
+                    <div className="story-tile-photo">
+                      {(story.image || story.authorPhoto) && (
+                        <img src={story.image || story.authorPhoto} alt="" />
+                      )}
+                    </div>
+                    <span className="story-tile-avatar">
+                      <Avatar name={story.authorName} seed={1} size={38} img={story.authorPhoto} />
+                    </span>
+                    <span className="story-tile-name">{story.authorName}</span>
+                  </button>
+                );
+              })}
+
+            <input ref={storyUploadRef} type="file" accept="image/*" onChange={handleStoryUpload} hidden />
+          </div>
+        </section>
 
         {activeStory && (
           <div
@@ -773,7 +756,6 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
               <div className="story-viewer-head">
                 <Avatar name={activeStory.authorName} seed={1} size={38} img={activeStory.authorPhoto} />
                 <b>{activeStory.authorName}</b>
-                <small>الآن</small>
               </div>
               <img src={activeStory.image} alt={`ستوري ${activeStory.authorName}`} className="story-viewer-image" />
             </div>
@@ -807,9 +789,10 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
         )}
 
         {/* Composer box */}
-        <div className="card comp">
+        <div className="card composer">
           <button
             type="button"
+            className="composer-avatar"
             onClick={() => onNavigate('profile')}
             style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer' }}
             title="عرض ملفي الشخصي"
@@ -821,26 +804,27 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
               img={activePhoto}
             />
           </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('new-post')}
-            className="fake"
-          >
-            شارك صورة أو خبر عن لعبك…
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('new-post')}
-            className="ib"
-            style={{ color: 'var(--green)' }}
-            aria-label="إضافة صورة"
-          >
-            <Icon name="plus" />
-          </button>
+          <div className="composer-content">
+            <button type="button" onClick={() => onNavigate('new-post')} className="fake">
+              إيه أخبار الكورة؟
+            </button>
+          </div>
+          <div className="composer-tools">
+            <button type="button" onClick={() => onNavigate('new-post')}>
+              <Icon name="camera" />
+              <span>صورة / فيديو</span>
+            </button>
+            <button type="button" onClick={() => onNavigate('new-post')}>
+              <Icon name="ball" />
+              <span>نتيجة مباراة</span>
+            </button>
+          </div>
         </div>
 
         {/* Section title */}
-        <h2 className="h sec">آخر الأخبار</h2>
+        <div className="feed-section-head">
+          <h2>آخر المنشورات</h2>
+        </div>
 
         {/* Posts list */}
         <div style={{ display: 'contents' }}>
@@ -956,43 +940,43 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
               )}
 
               {/* Media */}
-              <div
-                className="media pic"
-                onDoubleClick={() => handleDoubleClick(p.id)}
-              >
-                {p.media ? (
+              {(p.media || p.score || p.badge) && (
+                <div
+                  className={`media pic ${p.media ? '' : 'score-only'}`}
+                  onDoubleClick={() => handleDoubleClick(p.id)}
+                >
+                  {p.media && (
                   <img src={p.media} alt="" />
-                ) : (
-                  <PitchArt seed={p.s * 3 + (typeof p.id === 'number' ? p.id : 1)} />
-                )}
+                  )}
 
-                {/* Overlays */}
-                {p.badge && (
-                  <span className={`over tl badge ${p.badge[2]}`}>
-                    <Icon name={p.badge[0]} />
-                    {p.badge[1]}
-                  </span>
-                )}
+                  {/* Overlays */}
+                  {p.badge && (
+                    <span className={`over tl badge ${p.badge[2]}`}>
+                      <Icon name={p.badge[0]} />
+                      {p.badge[1]}
+                    </span>
+                  )}
 
-                {p.score && (
-                  <div className="over br">
-                    <div className="score">
-                      {p.score[0]}
-                      <em>–</em>
-                      {p.score[1]}
-                      <small>{p.score[2]}</small>
+                  {p.score && (
+                    <div className="over br">
+                      <div className="score">
+                        {p.score[0]}
+                        <em>–</em>
+                        {p.score[1]}
+                        <small>{p.score[2]}</small>
+                      </div>
+                      {p.who && <div className="who">{p.who}</div>}
                     </div>
-                    {p.who && <div className="who">{p.who}</div>}
-                  </div>
-                )}
+                  )}
 
-                {/* Heart Pop on Double Tap */}
-                <div className={`pop ${poppingId === p.id ? 'go' : ''}`}>
-                  <svg viewBox="0 0 24 24" style={{ fill: 'var(--green)', stroke: 'var(--green)' }}>
-                    <path d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11z" />
-                  </svg>
+                  {/* Heart Pop on Double Tap */}
+                  <div className={`pop ${poppingId === p.id ? 'go' : ''}`}>
+                    <svg viewBox="0 0 24 24" style={{ fill: 'var(--green)', stroke: 'var(--green)' }}>
+                      <path d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11z" />
+                    </svg>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Academy Offer Banner CTA */}
               {p.t === 'academy' && (
@@ -1019,21 +1003,27 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
               )}
 
               {/* Like & Comments count stats */}
-              <div className="stat">
-                <span
-                  className="lk"
-                  onClick={() => toggleLike(p.id)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  {p.likes} إعجاب
-                </span>
-                <span
-                  onClick={() => setActiveCommentPost(p)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  {p.com} تعليق
-                </span>
-              </div>
+              {(p.likes > 0 || p.com > 0) && (
+                <div className="stat">
+                  {p.likes > 0 && (
+                    <span
+                      className="lk"
+                      onClick={() => toggleLike(p.id)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      {p.likes} إعجاب
+                    </span>
+                  )}
+                  {p.com > 0 && (
+                    <span
+                      onClick={() => setActiveCommentPost(p)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      {p.com} تعليق
+                    </span>
+                  )}
+                </div>
+              )}
 
               {/* Actions Bar */}
               <div className="act">
@@ -1068,113 +1058,26 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
           ))}
 
           {posts.length === 0 && (
-            <div
-              className="card"
-              style={{
-                padding: '48px 20px',
-                textAlign: 'center',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: '12px',
-                marginTop: '16px',
-              }}
-            >
-              <div
-                style={{
-                  width: 56,
-                  height: 56,
-                  borderRadius: '50%',
-                  background: 'var(--surface2)',
-                  display: 'grid',
-                  placeItems: 'center',
-                  color: 'var(--green)',
-                }}
-              >
-                <Icon name="ball" style={{ width: 28, height: 28 }} />
+            <section className="empty-feed">
+              <div className="empty-feed-copy">
+                <span className="empty-feed-icon"><Icon name="ball" /></span>
+                <h3>لسه مفيش منشورات</h3>
+                <p>اكتشف الأكاديميات الرياضية أو شارك أول منشور لك في رابونا.</p>
+                <div className="empty-feed-actions">
+                  <button type="button" className="empty-feed-action" onClick={() => onNavigate('academies')}>
+                    <Icon name="cap" />
+                    <span>اكتشف الأكاديميات</span>
+                  </button>
+                  <button type="button" className="empty-feed-action secondary" onClick={() => onNavigate('new-post')}>
+                    <Icon name="plus" />
+                    <span>اكتب أول منشور</span>
+                  </button>
+                </div>
               </div>
-              <h3 style={{ fontSize: '18px', fontWeight: 800 }}>لا توجد منشورات حتى الآن</h3>
-              <p style={{ color: 'var(--muted)', fontSize: '14px', maxWidth: '320px', lineHeight: 1.6 }}>
-                كن أول من ينشر وشارك لحظاتك وتدريباتك مع مجتمع رابونا!
-              </p>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => onNavigate('new-post')}
-                style={{ marginTop: '6px' }}
-              >
-                منشور جديد
-              </button>
-            </div>
+            </section>
           )}
         </div>
       </main>
-
-      {/* ── Side Card ── */}
-      <aside className="side card">
-        <div
-          className="mini"
-          onClick={() => onNavigate('profile')}
-          style={{ cursor: 'pointer' }}
-          title="عرض ملفي الشخصي"
-        >
-          <Avatar name={activeDisplayName} seed={1} size={52} img={activePhoto} />
-          <div>
-            <b>{activeDisplayName}</b>
-            <small>
-              {userProfile?.role === 'academy'
-                ? 'أكاديمية'
-                : userProfile?.role === 'coach'
-                ? 'مدرب'
-                : 'لاعب'}
-            </small>
-          </div>
-        </div>
-
-        <div className="mst">
-          <div>
-            <b className="num">0</b>
-            <span>ماتش</span>
-          </div>
-          <div>
-            <b className="num">0</b>
-            <span>هدف</span>
-          </div>
-          <div>
-            <b className="num">0</b>
-            <span>متابِع</span>
-          </div>
-        </div>
-
-        <h3 className="h" style={{ marginTop: '20px', fontSize: '15px' }}>أكاديميات مقترحة</h3>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '10px' }}>
-          {suggestedAcademies.map((a) => (
-            <div
-              key={a.id}
-              onClick={() => onNavigate('academy', { id: a.id })}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '10px',
-                padding: '8px',
-                borderRadius: '10px',
-                background: 'var(--surface2)',
-                cursor: 'pointer',
-              }}
-            >
-              <Avatar name={a.n} seed={a.seed} size={38} isSquare />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <b style={{ fontSize: '13.5px', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {a.n}
-                </b>
-                <small style={{ color: 'var(--muted)', fontSize: '12px' }}>
-                  {a.price} ج / شهر
-                </small>
-              </div>
-            </div>
-          ))}
-        </div>
-      </aside>
 
       {/* ── Comments Modal ── */}
       {activeCommentPost && (

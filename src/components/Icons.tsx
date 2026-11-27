@@ -85,6 +85,12 @@ export const ICONS: Record<string, React.ReactNode> = {
   plus: (
     <path d="M12 5v14M5 12h14" />
   ),
+  camera: (
+    <>
+      <path d="M4 7h3l1.5-2h7L17 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z" />
+      <circle cx="12" cy="13" r="3.5" />
+    </>
+  ),
   dots: (
     <>
       <circle cx="5" cy="12" r="1" />

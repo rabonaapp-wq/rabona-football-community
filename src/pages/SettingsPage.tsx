@@ -14,6 +14,10 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
 
   const [settings, setSettings] = useState({
+    theme: (() => {
+      const saved = localStorage.getItem('rabona_theme');
+      return saved === 'light' || saved === 'system' ? saved : 'dark';
+    })(),
     privateAccount: false,
     whoPosts: 'all',
     whoFollow: 'all',
@@ -45,6 +49,12 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
 
   const updateSetting = (key: keyof typeof settings, value: any) => {
     setSettings((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const applyTheme = (theme: 'dark' | 'light' | 'system') => {
+    localStorage.setItem('rabona_theme', theme);
+    document.documentElement.dataset.theme = theme;
+    updateSetting('theme', theme);
   };
 
   const govs = [
@@ -83,7 +93,7 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
   };
 
   return (
-    <main style={{ maxWidth: '720px', margin: 'auto', padding: '18px 16px calc(var(--bar) + 32px + env(safe-area-inset-bottom))' }}>
+    <main className="page-shell page-settings">
       <h1 className="h">الإعدادات</h1>
       <p style={{ color: 'var(--muted)', margin: '6px 0 14px', fontSize: '14px' }}>
         تحكم في حسابك وخصوصيتك والإشعارات. التغييرات بتتحفظ تلقائياً.
@@ -264,6 +274,30 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
                 aria-checked={settings.nRenew}
                 onClick={() => updateSetting('nRenew', !settings.nRenew)}
               />
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Appearance */}
+      {matchesSearch('المظهر الواجهة الداكن الفاتح النظام theme') && (
+        <section style={{ marginTop: '22px' }}>
+          <h2 className="h" style={{ fontSize: '15px', marginBottom: '10px' }}>المظهر</h2>
+          <div className="gl">
+            <div className="r-setting">
+              <span className="t">
+                <b>لون الواجهة</b>
+                <small>اختر داكن أو فاتح أو حسب جهازك</small>
+              </span>
+              <select
+                value={settings.theme}
+                onChange={(e) => applyTheme(e.target.value as 'dark' | 'light' | 'system')}
+                aria-label="لون الواجهة"
+              >
+                <option value="dark">داكن</option>
+                <option value="light">فاتح</option>
+                <option value="system">حسب الجهاز</option>
+              </select>
             </div>
           </div>
         </section>

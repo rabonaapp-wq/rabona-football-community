@@ -18,7 +18,7 @@ export function DemoCheckoutPage({
   const [step, setStep] = useState<'review' | 'details' | 'method'>('review');
 
   return (
-    <main style={{ maxWidth: '560px', margin: 'auto', padding: '32px 16px' }}>
+    <main className="page-shell page-checkout">
       <section className="gl" style={{ padding: '24px' }}>
         <span className="badge amber">وضع تجريبي - لا يوجد تحصيل مالي</span>
         <h1 className="h" style={{ marginTop: '16px' }}>خطوات الاشتراك</h1>
