@@ -248,7 +248,7 @@ export function AcademiesPage({ onNavigate, initialQuery = '' }: AcademiesPagePr
 
                   <div className={`spots ${isLowSpots ? 'low' : ''}`}>
                     <div className={`t ${isLowSpots ? 'low' : ''}`}>
-                      <span>{isLowSpots ? '🔥 الأماكن بتخلص' : 'أماكن متاحة'}</span>
+                      <span>{isLowSpots ? 'الأماكن محدودة' : 'أماكن متاحة'}</span>
                       <span>
                         باقي <b>{a.spots}</b> من {a.cap}
                       </span>

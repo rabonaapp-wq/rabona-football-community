@@ -29,11 +29,6 @@ export function NewPostPage({ onNavigate }: NewPostPageProps) {
 
   const MAX_IMAGES = 4;
   const MAX_CHARS = 500;
-  const emojis = ['⚽', '🔥', '👏', '💪', '🏆'];
-
-  const handleEmojiClick = (emoji: string) => {
-    setText((prev) => prev + emoji);
-  };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files) return;
@@ -193,7 +188,7 @@ export function NewPostPage({ onNavigate }: NewPostPageProps) {
   };
 
   return (
-    <main style={{ maxWidth: '640px', margin: 'auto', padding: '18px 16px calc(var(--bar) + 32px + env(safe-area-inset-bottom))' }}>
+    <main className="page-shell page-new-post">
       {!isPublished ? (
         <section id="form">
           <h1 className="h" style={{ fontSize: '24px', marginBottom: '14px' }}>إنشاء منشور</h1>
@@ -318,21 +313,6 @@ export function NewPostPage({ onNavigate }: NewPostPageProps) {
               </button>
 
               <span style={{ flex: 1 }} />
-
-              {/* Emoji quick bar */}
-              <div style={{ display: 'flex', alignItems: 'center', marginInlineStart: 'auto' }}>
-                {emojis.map((e) => (
-                  <button
-                    key={e}
-                    type="button"
-                    onClick={() => handleEmojiClick(e)}
-                    style={{ fontSize: '20px', width: '38px', height: '38px', borderRadius: '50%' }}
-                    aria-label={e}
-                  >
-                    {e}
-                  </button>
-                ))}
-              </div>
             </div>
 
             {/* Score */}
