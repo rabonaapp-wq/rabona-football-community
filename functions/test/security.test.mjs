@@ -5,7 +5,7 @@ import {
   isAccountActive,
   isStoryActive,
   shouldRetryCleanup,
-} from '../dist/security.js';
+} from '../dist/stories/security.js';
 
 test('only active registered accounts can use Stories', () => {
   assert.equal(isAccountActive({}), true);
