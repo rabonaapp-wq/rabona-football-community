@@ -9,7 +9,7 @@
   "scripts": {
     "build": "tsc",
     "serve": "npm run build && firebase emulators:start --only functions",
-    "test": "firebase emulators:exec --only firestore,storage \"node --test test/*.test.mjs\""
+    "test": "npm run build && node --test test/*.test.mjs"
   },
   "dependencies": {
     "firebase-admin": "^13.6.0",
