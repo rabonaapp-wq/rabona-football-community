@@ -1,7 +1,8 @@
-import { onCall, HttpsError } from 'firebase-functions/v2/https';
+import { onCall, onRequest, HttpsError } from 'firebase-functions/v2/https';
 import { onObjectFinalized } from 'firebase-functions/v2/storage';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { initializeApp } from 'firebase-admin/app';
+import { getApp, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import sharp from 'sharp';
@@ -11,6 +12,7 @@ import ffprobe from '@ffprobe-installer/ffprobe';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { canAccessStory, isAccountActive, isStoryActive, shouldRetryCleanup } from './security.js';
 
 initializeApp();
 
@@ -29,6 +31,104 @@ function requireAuth(request: any) {
   return request.auth.uid as string;
 }
 
+async function assertAccountActive(uid: string): Promise<FirebaseFirestore.DocumentData> {
+  const [accountSnapshot, authEnabled] = await Promise.all([
+    db.collection('users').doc(uid).get(),
+    authAccountIsEnabled(uid),
+  ]);
+  const account = accountSnapshot.data();
+  if (!authEnabled || !isAccountActive(account)) {
+    throw new HttpsError('permission-denied', 'An active registered account is required.');
+  }
+  return account!;
+}
+
+async function accountIsActive(uid: string): Promise<boolean> {
+  const accountSnapshot = await db.collection('users').doc(uid).get();
+  return isAccountActive(accountSnapshot.data());
+}
+
+async function authAccountIsEnabled(uid: string): Promise<boolean> {
+  try {
+    const user = await getAuth().getUser(uid);
+    return !user.disabled;
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error &&
+        error.code === 'auth/user-not-found') return false;
+    throw error;
+  }
+}
+
+async function isBlockedBetween(firstUid: string, secondUid: string): Promise<boolean> {
+  const [firstBlockedSecond, secondBlockedFirst] = await Promise.all([
+    db.doc(`blocks/${firstUid}/accounts/${secondUid}`).get(),
+    db.doc(`blocks/${secondUid}/accounts/${firstUid}`).get(),
+  ]);
+  return firstBlockedSecond.exists || secondBlockedFirst.exists;
+}
+
+async function assertStoryAccess(
+  viewerUid: string,
+  story: FirebaseFirestore.DocumentData,
+): Promise<void> {
+  await assertAccountActive(viewerUid);
+  if (!isStoryActive(story)) {
+    throw new HttpsError('failed-precondition', 'Story is expired or inactive.');
+  }
+  if (viewerUid === story.ownerId) return;
+
+  await assertAccountActive(story.ownerId);
+  const [following, blocked] = await Promise.all([
+    db.doc(`following/${viewerUid}/accounts/${story.ownerId}`).get(),
+    isBlockedBetween(viewerUid, story.ownerId),
+  ]);
+  if (!canAccessStory(viewerUid, story.ownerId, following.exists, blocked)) {
+    throw new HttpsError('permission-denied', 'Story audience is followers only.');
+  }
+}
+
+async function readAuthorizedStoryInTransaction(
+  transaction: FirebaseFirestore.Transaction,
+  viewerUid: string,
+  storyRef: FirebaseFirestore.DocumentReference,
+): Promise<FirebaseFirestore.DocumentData> {
+  const storySnapshot = await transaction.get(storyRef);
+  if (!storySnapshot.exists) throw new HttpsError('not-found', 'Story not found.');
+  const story = storySnapshot.data()!;
+  const accountRef = db.collection('users').doc(viewerUid);
+  const accountSnapshot = await transaction.get(accountRef);
+  if (!isAccountActive(accountSnapshot.data())) {
+    throw new HttpsError('permission-denied', 'An active registered account is required.');
+  }
+  if (!isStoryActive(story)) {
+    throw new HttpsError('failed-precondition', 'Story is expired or inactive.');
+  }
+  if (story.ownerId === viewerUid) return story;
+
+  const ownerRef = db.collection('users').doc(story.ownerId);
+  const followRef = db.doc(`following/${viewerUid}/accounts/${story.ownerId}`);
+  const viewerBlocksOwnerRef = db.doc(`blocks/${viewerUid}/accounts/${story.ownerId}`);
+  const ownerBlocksViewerRef = db.doc(`blocks/${story.ownerId}/accounts/${viewerUid}`);
+  const [ownerSnapshot, followSnapshot, viewerBlocksOwner, ownerBlocksViewer] = await Promise.all([
+    transaction.get(ownerRef),
+    transaction.get(followRef),
+    transaction.get(viewerBlocksOwnerRef),
+    transaction.get(ownerBlocksViewerRef),
+  ]);
+  if (!isAccountActive(ownerSnapshot.data())) {
+    throw new HttpsError('permission-denied', 'Story owner account is inactive.');
+  }
+  if (!canAccessStory(
+    viewerUid,
+    story.ownerId,
+    followSnapshot.exists,
+    viewerBlocksOwner.exists || ownerBlocksViewer.exists,
+  )) {
+    throw new HttpsError('permission-denied', 'Story audience is followers only.');
+  }
+  return story;
+}
+
 function isValidUrl(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 2048) return false;
   try {
@@ -41,6 +141,7 @@ function isValidUrl(value: unknown): value is string {
 
 export const createStoryUpload = onCall(async (request) => {
   const uid = requireAuth(request);
+  await assertAccountActive(uid);
   const data = request.data as {
     contentType?: string;
     fileSize?: number;
@@ -126,6 +227,7 @@ async function probeVideo(filePath: string): Promise<number> {
 
 export const publishStory = onCall(async (request) => {
   const uid = requireAuth(request);
+  await assertAccountActive(uid);
   const data = request.data as {
     storyId?: string;
     musicTrackId?: string;
@@ -203,7 +305,6 @@ export const publishStory = onCall(async (request) => {
       if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_VIDEO_SECONDS) {
         throw new HttpsError('invalid-argument', 'Video must be between 0 and 60 seconds.');
       }
-      thumbnailPath = `stories/${uid}/${data.storyId}/poster.jpg`;
     } finally {
       await fs.rm(tempDir, { recursive: true, force: true });
     }
@@ -212,6 +313,7 @@ export const publishStory = onCall(async (request) => {
   const now = Timestamp.now();
   const profileSnapshot = await db.collection('publicProfiles').doc(uid).get();
   const profile = profileSnapshot.exists ? profileSnapshot.data()! : {};
+  await assertAccountActive(uid);
   await storyRef.set({
     ownerName: profile.displayName || null,
     ownerPhoto: profile.photoURL || null,
@@ -240,32 +342,24 @@ export const toggleStoryLike = onCall(async (request) => {
   const likeRef = storyRef.collection('likes').doc(uid);
   const storySnapshot = await storyRef.get();
   if (!storySnapshot.exists) throw new HttpsError('not-found', 'Story not found.');
-  const storyData = storySnapshot.data()!;
-  if (storyData.publicationStatus !== 'ACTIVE' ||
-      !storyData.expiresAt ||
-      storyData.expiresAt.toMillis() <= Date.now()) {
-    throw new HttpsError('failed-precondition', 'Story is expired or inactive.');
-  }
-  if (storyData.ownerId !== uid) {
-    const followSnapshot = await db.doc(`following/${uid}/accounts/${storyData.ownerId}`).get();
-    if (!followSnapshot.exists) throw new HttpsError('permission-denied', 'Story audience is followers only.');
-  }
-
+  await assertStoryAccess(uid, storySnapshot.data()!);
   await db.runTransaction(async (tx) => {
-    const [story, like] = await Promise.all([tx.get(storyRef), tx.get(likeRef)]);
-    if (!story.exists) throw new HttpsError('not-found', 'Story not found.');
-    const latest = story.data()!;
-    if (latest.publicationStatus !== 'ACTIVE' ||
-        !latest.expiresAt ||
-        latest.expiresAt.toMillis() <= Date.now()) {
-      throw new HttpsError('failed-precondition', 'Story is not active.');
-    }
+    const [latest, like] = await Promise.all([
+      readAuthorizedStoryInTransaction(tx, uid, storyRef),
+      tx.get(likeRef),
+    ]);
     if (like.exists) {
       tx.delete(likeRef);
-      tx.update(storyRef, { likesCount: FieldValue.increment(-1), updatedAt: FieldValue.serverTimestamp() });
+      tx.update(storyRef, {
+        likesCount: FieldValue.increment(-1),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
     } else {
       tx.create(likeRef, { userId: uid, createdAt: FieldValue.serverTimestamp() });
-      tx.update(storyRef, { likesCount: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
+      tx.update(storyRef, {
+        likesCount: FieldValue.increment(1),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
     }
   });
 });
@@ -279,25 +373,13 @@ export const recordStoryView = onCall(async (request) => {
   const viewRef = storyRef.collection('views').doc(uid);
   const storySnapshot = await storyRef.get();
   if (!storySnapshot.exists) throw new HttpsError('not-found', 'Story not found.');
-  const storyData = storySnapshot.data()!;
-  if (storyData.publicationStatus !== 'ACTIVE' ||
-      !storyData.expiresAt ||
-      storyData.expiresAt.toMillis() <= Date.now()) {
-    throw new HttpsError('failed-precondition', 'Story is expired or inactive.');
-  }
-  if (storyData.ownerId !== uid) {
-    const followSnapshot = await db.doc(`following/${uid}/accounts/${storyData.ownerId}`).get();
-    if (!followSnapshot.exists) throw new HttpsError('permission-denied', 'Story audience is followers only.');
-  }
-
+  await assertStoryAccess(uid, storySnapshot.data()!);
   await db.runTransaction(async (tx) => {
-    const [story, view] = await Promise.all([tx.get(storyRef), tx.get(viewRef)]);
-    if (!story.exists) throw new HttpsError('not-found', 'Story not found.');
-    const data = story.data()!;
-    if (data.ownerId === uid) return;
-    if (data.publicationStatus !== 'ACTIVE' ||
-        !data.expiresAt ||
-        data.expiresAt.toMillis() <= Date.now()) return;
+    const [story, view] = await Promise.all([
+      readAuthorizedStoryInTransaction(tx, uid, storyRef),
+      tx.get(viewRef),
+    ]);
+    if (story.ownerId === uid) return;
     if (view.exists) return;
     tx.create(viewRef, { viewerId: uid, viewedAt: FieldValue.serverTimestamp() });
     tx.update(storyRef, { viewsCount: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
@@ -306,8 +388,17 @@ export const recordStoryView = onCall(async (request) => {
 
 export const getStoryFeed = onCall(async (request) => {
   const uid = requireAuth(request);
+  await assertAccountActive(uid);
   const followingSnapshot = await db.collection(`following/${uid}/accounts`).get();
-  const ownerIds = [...new Set([uid, ...followingSnapshot.docs.map((doc) => doc.id)])];
+  const followedIds = [...new Set(followingSnapshot.docs.map((doc) => doc.id))];
+  const eligibleFollowedIds = await Promise.all(followedIds.map(async (ownerId) => {
+    const [active, blocked] = await Promise.all([
+      accountIsActive(ownerId),
+      isBlockedBetween(uid, ownerId),
+    ]);
+    return active && !blocked ? ownerId : null;
+  }));
+  const ownerIds = [uid, ...eligibleFollowedIds.filter((ownerId): ownerId is string => ownerId !== null)];
   const active: FirebaseFirestore.DocumentData[] = [];
   const now = Timestamp.now();
 
@@ -323,7 +414,16 @@ export const getStoryFeed = onCall(async (request) => {
   }
 
   active.sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
-  return active.slice(0, 50);
+  return active.slice(0, 50).map((story) => ({
+    storyId: story.storyId,
+    ownerId: story.ownerId,
+    ownerName: story.ownerName || null,
+    ownerPhoto: story.ownerPhoto || null,
+    contentType: story.contentType,
+    textContent: story.textContent || null,
+    createdAtMs: story.createdAt?.toMillis?.() || null,
+    expiresAtMs: story.expiresAt?.toMillis?.() || null,
+  }));
 });
 
 export const getStoryMediaUrl = onCall(async (request) => {
@@ -331,51 +431,150 @@ export const getStoryMediaUrl = onCall(async (request) => {
   const storyId = String(request.data?.storyId || '');
   if (!storyId) throw new HttpsError('invalid-argument', 'Story ID required.');
 
-  const storyRef = db.collection('stories').doc(storyId);
-  const storySnapshot = await storyRef.get();
+  const storySnapshot = await db.collection('stories').doc(storyId).get();
   if (!storySnapshot.exists) throw new HttpsError('not-found', 'Story not found.');
   const story = storySnapshot.data()!;
-  if (story.publicationStatus !== 'ACTIVE' ||
-      !(story.expiresAt as Timestamp)?.toMillis ||
-      story.expiresAt.toMillis() <= Date.now()) {
-    throw new HttpsError('failed-precondition', 'Story is expired or inactive.');
+  await assertStoryAccess(uid, story);
+  if (!story.mediaPath) throw new HttpsError('failed-precondition', 'Story has no media.');
+  const projectId = getApp().options.projectId;
+  if (!projectId) throw new HttpsError('internal', 'Firebase project is not configured.');
+  const mediaUrl = `https://us-central1-${projectId}.cloudfunctions.net/streamStoryMedia?storyId=${encodeURIComponent(storyId)}`;
+  return {
+    url: mediaUrl,
+    thumbnailUrl: story.thumbnailPath ? `${mediaUrl}&variant=thumbnail` : null,
+  };
+});
+
+export const streamStoryMedia = onRequest({ cors: true }, async (request, response) => {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    response.status(405).set('Allow', 'GET, HEAD').end();
+    return;
   }
 
-  if (story.ownerId !== uid) {
-    const followSnapshot = await db.doc(`following/${uid}/accounts/${story.ownerId}`).get();
-    if (!followSnapshot.exists) throw new HttpsError('permission-denied', 'Story audience is followers only.');
+  const authorization = request.get('authorization') || '';
+  const match = authorization.match(/^Bearer (.+)$/i);
+  const storyId = String(request.query.storyId || '');
+  if (!match || !storyId) {
+    response.status(401).end();
+    return;
   }
 
-  const [url] = await bucket.file(story.mediaPath).getSignedUrl({
-    version: 'v4',
-    action: 'read',
-    expires: Date.now() + 15 * 60 * 1000,
-  });
-  let thumbnailUrl: string | null = null;
-  if (story.thumbnailPath) {
-    [thumbnailUrl] = await bucket.file(story.thumbnailPath).getSignedUrl({
-      version: 'v4',
-      action: 'read',
-      expires: Date.now() + 15 * 60 * 1000,
+  try {
+    const token = await getAuth().verifyIdToken(match[1], true);
+    const storySnapshot = await db.collection('stories').doc(storyId).get();
+    if (!storySnapshot.exists) {
+      response.status(404).end();
+      return;
+    }
+
+    const story = storySnapshot.data()!;
+    await assertStoryAccess(token.uid, story);
+    if (typeof story.mediaPath !== 'string') {
+      response.status(404).end();
+      return;
+    }
+
+    const variant = request.query.variant === 'thumbnail' ? 'thumbnail' : 'media';
+    const objectPath = variant === 'thumbnail' ? story.thumbnailPath : story.mediaPath;
+    if (typeof objectPath !== 'string') {
+      response.status(404).end();
+      return;
+    }
+
+    const file = bucket.file(objectPath);
+    const [metadata] = await file.getMetadata();
+    const size = Number(metadata.size);
+    const range = request.get('range');
+    let start = 0;
+    let end = size - 1;
+    let statusCode = 200;
+
+    if (range) {
+      const rangeMatch = range.match(/^bytes=(\d*)-(\d*)$/);
+      if (!rangeMatch || (!rangeMatch[1] && !rangeMatch[2])) {
+        response.status(416).set('Content-Range', `bytes */${size}`).end();
+        return;
+      }
+      if (!rangeMatch[1]) {
+        const suffixLength = Number(rangeMatch[2]);
+        start = Math.max(0, size - suffixLength);
+      } else {
+        start = Number(rangeMatch[1]);
+        if (rangeMatch[2]) end = Number(rangeMatch[2]);
+      }
+      if (start >= size || end < start || end >= size) {
+        response.status(416).set('Content-Range', `bytes */${size}`).end();
+        return;
+      }
+      statusCode = 206;
+    }
+
+    response
+      .status(statusCode)
+      .set('Accept-Ranges', 'bytes')
+      .set('Content-Type', String(metadata.contentType || 'application/octet-stream'))
+      .set('Content-Length', String(end - start + 1))
+      .set('Cache-Control', 'private, no-store, max-age=0');
+    if (statusCode === 206) response.set('Content-Range', `bytes ${start}-${end}/${size}`);
+    if (request.method === 'HEAD') {
+      response.end();
+      return;
+    }
+
+    const stream = file.createReadStream({ start, end });
+    stream.on('error', (error) => {
+      console.error('Unable to stream Story media:', error);
+      if (response.headersSent) response.destroy(error);
+      else response.status(500).end();
     });
+    stream.pipe(response);
+  } catch (error) {
+    if (error instanceof HttpsError && error.code === 'permission-denied') {
+      response.status(403).end();
+      return;
+    }
+    if (error instanceof HttpsError && error.code === 'failed-precondition') {
+      response.status(410).end();
+      return;
+    }
+    if (typeof error === 'object' && error !== null && 'code' in error &&
+        typeof error.code === 'string' && error.code.startsWith('auth/')) {
+      response.status(401).end();
+      return;
+    }
+    console.error('Story media authorization failed:', error);
+    if (!response.headersSent) response.status(500).end();
+    else response.destroy(error as Error);
   }
-  return { url, thumbnailUrl };
 });
 
 export const followAccount = onCall(async (request) => {
   const uid = requireAuth(request);
   const targetUid = String(request.data?.targetUid || '');
   if (!targetUid || targetUid === uid) throw new HttpsError('invalid-argument', 'Invalid target account.');
-  const batch = db.batch();
-  batch.set(db.doc(`following/${uid}/accounts/${targetUid}`), {
-    targetUid,
-    createdAt: FieldValue.serverTimestamp(),
+  await Promise.all([assertAccountActive(uid), assertAccountActive(targetUid)]);
+  const followRef = db.doc(`following/${uid}/accounts/${targetUid}`);
+  const followerRef = db.doc(`followers/${targetUid}/accounts/${uid}`);
+  const viewerBlocksTargetRef = db.doc(`blocks/${uid}/accounts/${targetUid}`);
+  const targetBlocksViewerRef = db.doc(`blocks/${targetUid}/accounts/${uid}`);
+  const viewerAccountRef = db.collection('users').doc(uid);
+  const targetAccountRef = db.collection('users').doc(targetUid);
+  await db.runTransaction(async (tx) => {
+    const [viewerBlocksTarget, targetBlocksViewer, viewerAccount, targetAccount] = await Promise.all([
+      tx.get(viewerBlocksTargetRef),
+      tx.get(targetBlocksViewerRef),
+      tx.get(viewerAccountRef),
+      tx.get(targetAccountRef),
+    ]);
+    if (!isAccountActive(viewerAccount.data()) || !isAccountActive(targetAccount.data())) {
+      throw new HttpsError('permission-denied', 'An active registered account is required.');
+    }
+    if (viewerBlocksTarget.exists || targetBlocksViewer.exists) {
+      throw new HttpsError('permission-denied', 'Blocked accounts cannot follow each other.');
+    }
+    tx.set(followRef, { targetUid, createdAt: FieldValue.serverTimestamp() });
+    tx.set(followerRef, { followerUid: uid, createdAt: FieldValue.serverTimestamp() });
   });
-  batch.set(db.doc(`followers/${targetUid}/accounts/${uid}`), {
-    followerUid: uid,
-    createdAt: FieldValue.serverTimestamp(),
-  });
-  await batch.commit();
 });
 
 export const unfollowAccount = onCall(async (request) => {
@@ -386,6 +585,36 @@ export const unfollowAccount = onCall(async (request) => {
   batch.delete(db.doc(`following/${uid}/accounts/${targetUid}`));
   batch.delete(db.doc(`followers/${targetUid}/accounts/${uid}`));
   await batch.commit();
+});
+
+export const blockAccount = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const targetUid = String(request.data?.targetUid || '');
+  if (!targetUid || targetUid === uid) throw new HttpsError('invalid-argument', 'Invalid target account.');
+  await assertAccountActive(uid);
+  if (!(await db.collection('users').doc(targetUid).get()).exists) {
+    throw new HttpsError('not-found', 'Target account not found.');
+  }
+
+  const batch = db.batch();
+  batch.set(db.doc(`blocks/${uid}/accounts/${targetUid}`), {
+    blockerUid: uid,
+    blockedUid: targetUid,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+  batch.delete(db.doc(`following/${uid}/accounts/${targetUid}`));
+  batch.delete(db.doc(`followers/${targetUid}/accounts/${uid}`));
+  batch.delete(db.doc(`following/${targetUid}/accounts/${uid}`));
+  batch.delete(db.doc(`followers/${uid}/accounts/${targetUid}`));
+  await batch.commit();
+});
+
+export const unblockAccount = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const targetUid = String(request.data?.targetUid || '');
+  if (!targetUid || targetUid === uid) throw new HttpsError('invalid-argument', 'Invalid target account.');
+  await assertAccountActive(uid);
+  await db.doc(`blocks/${uid}/accounts/${targetUid}`).delete();
 });
 
 export const cleanupExpiredStories = onSchedule(
@@ -402,9 +631,7 @@ export const cleanupExpiredStories = onSchedule(
     for (const storyDoc of stalePending.docs) {
       const story = storyDoc.data();
       try {
-        if (story.mediaPath) {
-          await bucket.file(story.mediaPath).delete({ ignoreNotFound: true });
-        }
+        await deleteStoryAssets(storyDoc.id, story);
         await storyDoc.ref.delete();
       } catch (error) {
         await storyDoc.ref.update({
@@ -420,17 +647,34 @@ export const cleanupExpiredStories = onSchedule(
       .where('expiresAt', '<=', now)
       .limit(100)
       .get();
+    const [deleting, failedCleanup] = await Promise.all([
+      db.collection('stories').where('publicationStatus', 'in', ['EXPIRED', 'DELETING']).limit(100).get(),
+      db.collection('stories').where('processingStatus', '==', 'CLEANUP_FAILED').limit(100).get(),
+    ]);
+    const cleanupDocs = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
+    [...expired.docs, ...deleting.docs, ...failedCleanup.docs].forEach((storyDoc) => {
+      if (storyDoc.data().publicationStatus !== 'PENDING' &&
+          shouldRetryCleanup(storyDoc.data(), now.toMillis())) {
+        cleanupDocs.set(storyDoc.id, storyDoc);
+      }
+    });
 
-    for (const storyDoc of expired.docs) {
+    for (const storyDoc of cleanupDocs.values()) {
       const story = storyDoc.data();
+      if (story.publicationStatus === 'ACTIVE' &&
+          (!story.expiresAt || story.expiresAt.toMillis() > now.toMillis())) continue;
       try {
+        await storyDoc.ref.update({
+          publicationStatus: 'EXPIRED',
+          processingStatus: 'EXPIRED',
+          updatedAt: FieldValue.serverTimestamp(),
+        });
         await storyDoc.ref.update({
           publicationStatus: 'DELETING',
           processingStatus: 'DELETING',
           updatedAt: FieldValue.serverTimestamp(),
         });
-        if (story.mediaPath) await bucket.file(story.mediaPath).delete({ ignoreNotFound: true });
-        if (story.thumbnailPath) await bucket.file(story.thumbnailPath).delete({ ignoreNotFound: true });
+        await deleteStoryAssets(storyDoc.id, story);
         for (const subcollection of ['views', 'likes']) {
           while (true) {
             const records = await storyDoc.ref.collection(subcollection).limit(500).get();
@@ -457,6 +701,22 @@ export const cleanupExpiredStories = onSchedule(
     }
   },
 );
+
+async function deleteStoryAssets(
+  storyId: string,
+  story: FirebaseFirestore.DocumentData,
+): Promise<void> {
+  if (typeof story.ownerId === 'string') {
+    const prefix = `stories/${story.ownerId}/${story.storyId || storyId}/`;
+    const [files] = await bucket.getFiles({ prefix });
+    await Promise.all(files.map((file) => file.delete({ ignoreNotFound: true })));
+    return;
+  }
+  const paths = [story.mediaPath, story.thumbnailPath].filter(
+    (assetPath): assetPath is string => typeof assetPath === 'string',
+  );
+  await Promise.all(paths.map((assetPath) => bucket.file(assetPath).delete({ ignoreNotFound: true })));
+}
 
 export const processStoryUpload = onObjectFinalized(async (event) => {
   const objectPath = event.data.name || '';

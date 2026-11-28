@@ -75,6 +75,7 @@ interface StoryItem {
   authorName: string;
   authorPhoto: string;
   image: string;
+  mediaUrl?: string;
   textContent?: string;
   contentType?: 'photo' | 'video' | 'text';
   createdAt?: number;
@@ -87,6 +88,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
   const [ownStory, setOwnStory] = useState<OwnStory | null>(null);
   const [stories, setStories] = useState<StoryItem[]>([]);
   const [activeStory, setActiveStory] = useState<StoryItem | null>(null);
+  const [activeStoryMediaUrl, setActiveStoryMediaUrl] = useState('');
   const [storyDraft, setStoryDraft] = useState<string | null>(null);
   const [storyDraftFile, setStoryDraftFile] = useState<File | null>(null);
   const [storyDraftType, setStoryDraftType] = useState<'photo' | 'video' | 'text'>('photo');
@@ -532,40 +534,97 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     }
 
     let cancelled = false;
+    const objectUrls: string[] = [];
     const loadFeed = async () => {
       try {
         const getFeed = httpsCallable(functions, 'getStoryFeed');
         const response = await getFeed({});
         const remoteStories = (response.data as any[]) || [];
         const getMediaUrl = httpsCallable(functions, 'getStoryMediaUrl');
+        const idToken = await authUser.getIdToken();
         const withMedia = await Promise.all(remoteStories.map(async (story) => {
-          let image = '';
-          if (story.contentType !== 'text') {
-            const mediaResponse = await getMediaUrl({ storyId: story.storyId });
-            image = (mediaResponse.data as any)?.url || '';
+          try {
+            let image = '';
+            let mediaUrl: string | undefined;
+            if (story.contentType !== 'text') {
+              const mediaResponse = await getMediaUrl({ storyId: story.storyId });
+              const mediaData = mediaResponse.data as { url?: string; thumbnailUrl?: string };
+              mediaUrl = mediaData.url;
+              const previewUrl = story.contentType === 'video'
+                ? mediaData.thumbnailUrl
+                : mediaData.url;
+              if (previewUrl) {
+                const preview = await fetch(previewUrl, {
+                  headers: { Authorization: `Bearer ${idToken}` },
+                });
+                if (!preview.ok) throw new Error(`Story media request failed (${preview.status}).`);
+                image = URL.createObjectURL(await preview.blob());
+                if (cancelled) {
+                  URL.revokeObjectURL(image);
+                  return null;
+                }
+                objectUrls.push(image);
+              }
+            }
+            return {
+              id: story.storyId,
+              storyId: story.storyId,
+              authorUid: story.ownerId,
+              authorName: story.ownerName || 'لاعب',
+              authorPhoto: story.ownerPhoto || '',
+              image,
+              mediaUrl: story.contentType === 'video' ? mediaUrl : undefined,
+              textContent: story.textContent || '',
+              contentType: story.contentType,
+              createdAt: story.createdAtMs || undefined,
+              expiresAt: story.expiresAtMs || undefined,
+            } as StoryItem;
+          } catch (error) {
+            console.error(`Unable to load Story ${story.storyId}:`, error);
+            return null;
           }
-          return {
-            id: story.storyId,
-            storyId: story.storyId,
-            authorUid: story.ownerId,
-            authorName: story.ownerName || 'لاعب',
-            authorPhoto: story.ownerPhoto || '',
-            image,
-            textContent: story.textContent || '',
-            contentType: story.contentType,
-            createdAt: story.createdAt?.toMillis?.(),
-            expiresAt: story.expiresAt?.toMillis?.(),
-          } as StoryItem;
         }));
-        if (!cancelled) setStories(withMedia);
+        if (!cancelled) setStories(withMedia.filter((story): story is StoryItem => story !== null));
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, 'stories');
       }
     };
 
     void loadFeed();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      objectUrls.forEach((url) => URL.revokeObjectURL(url));
+    };
   }, [authUser]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl = '';
+    setActiveStoryMediaUrl('');
+    if (!activeStory?.mediaUrl || activeStory.contentType !== 'video' || !authUser) {
+      return () => { cancelled = true; };
+    }
+
+    const loadVideo = async () => {
+      try {
+        const idToken = await authUser.getIdToken();
+        const response = await fetch(activeStory.mediaUrl!, {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!response.ok) throw new Error(`Story video request failed (${response.status}).`);
+        objectUrl = URL.createObjectURL(await response.blob());
+        if (cancelled) URL.revokeObjectURL(objectUrl);
+        else setActiveStoryMediaUrl(objectUrl);
+      } catch (error) {
+        console.error(`Unable to load Story video ${activeStory.storyId}:`, error);
+      }
+    };
+    void loadVideo();
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [activeStory?.storyId, activeStory?.mediaUrl, activeStory?.contentType, authUser]);
 
   const handleStoryUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -651,7 +710,9 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     }
 
     localStorage.setItem(`rabona_story_seen_${authUser?.uid || 'guest'}_${story.id}`, '1');
-    void httpsCallable(functions, 'recordStoryView')({ storyId: story.storyId }).catch(() => undefined);
+    void httpsCallable(functions, 'recordStoryView')({ storyId: story.storyId }).catch((error) => {
+      console.error(`Unable to record Story view ${story.storyId}:`, error);
+    });
   };
 
   const handleStoryClick = (story?: StoryItem) => {
@@ -818,7 +879,9 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                   type="button"
                   className="story-publish"
                   onClick={() => {
-                    void httpsCallable(functions, 'toggleStoryLike')({ storyId: activeStory.storyId }).catch(() => undefined);
+                    void httpsCallable(functions, 'toggleStoryLike')({ storyId: activeStory.storyId }).catch((error) => {
+                      console.error(`Unable to update Story like ${activeStory.storyId}:`, error);
+                    });
                   }}
                   aria-label="تبديل إعجاب الستوري"
                 >
@@ -826,7 +889,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                 </button>
               )}
               {activeStory.contentType === 'video' ? (
-                <video src={activeStory.image} className="story-viewer-image" controls autoPlay muted />
+                <video src={activeStoryMediaUrl || undefined} poster={activeStory.image} className="story-viewer-image" controls autoPlay muted />
               ) : activeStory.contentType === 'text' ? (
                 <div className="story-viewer-image">{activeStory.textContent}</div>
               ) : (
