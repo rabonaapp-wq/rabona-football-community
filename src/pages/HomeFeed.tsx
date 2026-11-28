@@ -19,6 +19,9 @@ import { Icon } from '../components/Icons';
 import { Avatar } from '../components/Avatar';
 import { PageId } from '../components/Navigation';
 import { db } from '../lib/firebase';
+import { functions, storage } from '../lib/firebase';
+import { httpsCallable } from 'firebase/functions';
+import { ref, uploadBytes } from 'firebase/storage';
 import { useAuth } from '../context/AuthContext';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import { compressImage } from '../utils/imageCompressor';
@@ -67,10 +70,13 @@ interface OwnStory {
 
 interface StoryItem {
   id: string;
+  storyId: string;
   authorUid: string;
   authorName: string;
   authorPhoto: string;
   image: string;
+  textContent?: string;
+  contentType?: 'photo' | 'video' | 'text';
   createdAt?: number;
   expiresAt?: number;
 }
@@ -82,6 +88,8 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
   const [stories, setStories] = useState<StoryItem[]>([]);
   const [activeStory, setActiveStory] = useState<StoryItem | null>(null);
   const [storyDraft, setStoryDraft] = useState<string | null>(null);
+  const [storyDraftFile, setStoryDraftFile] = useState<File | null>(null);
+  const [storyDraftType, setStoryDraftType] = useState<'photo' | 'video' | 'text'>('photo');
   const [isPublishingStory, setIsPublishingStory] = useState(false);
 
   const [posts, setPosts] = useState<PostItem[]>(() => {
@@ -518,38 +526,46 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
   }, [storyStorageKey]);
 
   useEffect(() => {
-    const storiesQuery = query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(50));
-    return onSnapshot(
-      storiesQuery,
-      (snapshot) => {
-        setStories(
-          snapshot.docs
-            .map((storyDoc) => {
-              const data = storyDoc.data();
-              return {
-                id: storyDoc.id,
-                authorUid: data.authorUid || storyDoc.id,
-                authorName: data.authorName || 'لاعب',
-                authorPhoto: data.authorPhoto || '',
-                image: data.image || '',
-                createdAt: data.createdAt?.toDate?.()?.getTime(),
-                expiresAt: data.expiresAt?.toDate?.()?.getTime(),
-              };
-            })
-            .filter(
-              (story) =>
-                story.image &&
-                story.expiresAt
-                  ? story.expiresAt > Date.now()
-                  : Boolean(story.createdAt && story.createdAt > Date.now() - 24 * 60 * 60 * 1000)
-            )
-        );
-      },
-      (error) => {
+    if (!authUser) {
+      setStories([]);
+      return;
+    }
+
+    let cancelled = false;
+    const loadFeed = async () => {
+      try {
+        const getFeed = httpsCallable(functions, 'getStoryFeed');
+        const response = await getFeed({});
+        const remoteStories = (response.data as any[]) || [];
+        const getMediaUrl = httpsCallable(functions, 'getStoryMediaUrl');
+        const withMedia = await Promise.all(remoteStories.map(async (story) => {
+          let image = '';
+          if (story.contentType !== 'text') {
+            const mediaResponse = await getMediaUrl({ storyId: story.storyId });
+            image = (mediaResponse.data as any)?.url || '';
+          }
+          return {
+            id: story.storyId,
+            storyId: story.storyId,
+            authorUid: story.ownerId,
+            authorName: story.ownerName || 'لاعب',
+            authorPhoto: story.ownerPhoto || '',
+            image,
+            textContent: story.textContent || '',
+            contentType: story.contentType,
+            createdAt: story.createdAt?.toMillis?.(),
+            expiresAt: story.expiresAt?.toMillis?.(),
+          } as StoryItem;
+        }));
+        if (!cancelled) setStories(withMedia);
+      } catch (error) {
         handleFirestoreError(error, OperationType.LIST, 'stories');
       }
-    );
-  }, []);
+    };
+
+    void loadFeed();
+    return () => { cancelled = true; };
+  }, [authUser]);
 
   const handleStoryUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -557,15 +573,24 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     if (!file) return;
 
     try {
-      const image = await compressImage(file, 720, 1280, 0.8);
-      setStoryDraft(image);
+      setStoryDraftFile(file);
+      if (file.type.startsWith('image/')) {
+        setStoryDraftType('photo');
+        const image = await compressImage(file, 720, 1280, 0.8);
+        setStoryDraft(image);
+      } else if (file.type.startsWith('video/')) {
+        setStoryDraftType('video');
+        setStoryDraft(URL.createObjectURL(file));
+      } else {
+        setStoryDraftFile(null);
+      }
     } catch (error) {
       console.error('Unable to upload story:', error);
     }
   };
 
   const publishStory = async () => {
-    if (!storyDraft || isPublishingStory) return;
+    if (!storyDraft || !storyDraftFile || isPublishingStory) return;
     const uid = authUser?.uid || userProfile?.uid;
     if (!uid) {
       console.error('Unable to publish story: user is not signed in.');
@@ -574,23 +599,44 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
 
     setIsPublishingStory(true);
     try {
+      const createUpload = httpsCallable(functions, 'createStoryUpload');
+      const uploadResponse = await createUpload({
+        contentType: storyDraftFile.type,
+        fileSize: storyDraftFile.size,
+      });
+      const { storyId, mediaPath } = uploadResponse.data as { storyId: string; mediaPath: string };
+      await uploadBytes(ref(storage, mediaPath), storyDraftFile, {
+        contentType: storyDraftFile.type,
+      });
+      const publish = httpsCallable(functions, 'publishStory');
+      await publish({ storyId, mentions: [], links: [] });
       const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
       const nextStory = { image: storyDraft, seen: false, expiresAt };
-      await setDoc(doc(db, 'stories', uid), {
-        id: uid,
-        authorUid: uid,
-        authorName: activeDisplayName,
-        authorPhoto: activePhoto,
-        image: storyDraft,
-        createdAt: serverTimestamp(),
-        expiresAt: Timestamp.fromMillis(expiresAt),
-        updatedAt: serverTimestamp(),
-      });
       localStorage.setItem(storyStorageKey, JSON.stringify(nextStory));
       setOwnStory(nextStory);
       setStoryDraft(null);
+      setStoryDraftFile(null);
     } catch (error) {
       console.error('Unable to publish story:', error);
+    } finally {
+      setIsPublishingStory(false);
+    }
+  };
+
+  const publishTextStory = async () => {
+    const text = window.prompt('اكتب نص الستوري');
+    if (!text?.trim()) return;
+    try {
+      setIsPublishingStory(true);
+      const createUpload = httpsCallable(functions, 'createStoryUpload');
+      const uploadResponse = await createUpload({
+        contentType: 'text/plain',
+        textContent: text.trim(),
+      });
+      const { storyId } = uploadResponse.data as { storyId: string };
+      await httpsCallable(functions, 'publishStory')({ storyId, mentions: [], links: [] });
+    } catch (error) {
+      console.error('Unable to publish text story:', error);
     } finally {
       setIsPublishingStory(false);
     }
@@ -605,6 +651,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     }
 
     localStorage.setItem(`rabona_story_seen_${authUser?.uid || 'guest'}_${story.id}`, '1');
+    void httpsCallable(functions, 'recordStoryView')({ storyId: story.storyId }).catch(() => undefined);
   };
 
   const handleStoryClick = (story?: StoryItem) => {
@@ -631,6 +678,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
       : ownStory
         ? [{
             id: authUser?.uid || userProfile?.uid || 'guest',
+            storyId: authUser?.uid || userProfile?.uid || 'guest',
             authorUid: authUser?.uid || userProfile?.uid || 'guest',
             authorName: activeDisplayName,
             authorPhoto: activePhoto,
@@ -696,6 +744,14 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
               >
                 <Icon name="plus" />
               </button>
+              <button
+                type="button"
+                className="story-tile-text"
+                aria-label="إضافة قصة نصية"
+                onClick={() => void publishTextStory()}
+              >
+                Aa
+              </button>
             </div>
 
             {storyCards
@@ -725,7 +781,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                 );
               })}
 
-            <input ref={storyUploadRef} type="file" accept="image/*" onChange={handleStoryUpload} hidden />
+            <input ref={storyUploadRef} type="file" accept="image/*,video/*" onChange={handleStoryUpload} hidden />
           </div>
         </section>
 
@@ -757,7 +813,25 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                 <Avatar name={activeStory.authorName} seed={1} size={38} img={activeStory.authorPhoto} />
                 <b>{activeStory.authorName}</b>
               </div>
-              <img src={activeStory.image} alt={`ستوري ${activeStory.authorName}`} className="story-viewer-image" />
+              {activeStory.authorUid !== authUser?.uid && (
+                <button
+                  type="button"
+                  className="story-publish"
+                  onClick={() => {
+                    void httpsCallable(functions, 'toggleStoryLike')({ storyId: activeStory.storyId }).catch(() => undefined);
+                  }}
+                  aria-label="تبديل إعجاب الستوري"
+                >
+                  إعجاب
+                </button>
+              )}
+              {activeStory.contentType === 'video' ? (
+                <video src={activeStory.image} className="story-viewer-image" controls autoPlay muted />
+              ) : activeStory.contentType === 'text' ? (
+                <div className="story-viewer-image">{activeStory.textContent}</div>
+              ) : (
+                <img src={activeStory.image} alt={`ستوري ${activeStory.authorName}`} className="story-viewer-image" />
+              )}
             </div>
           </div>
         )}

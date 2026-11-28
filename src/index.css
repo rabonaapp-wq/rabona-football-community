@@ -6377,6 +6377,23 @@ body {
   height: 18px;
 }
 
+.story-tile-text {
+  position: absolute;
+  z-index: 2;
+  right: 7px;
+  bottom: 25px;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 3px solid var(--feed-paper);
+  border-radius: 50%;
+  color: #172a3d;
+  background: #fff;
+  font-size: 12px;
+  font-weight: 800;
+}
+
 .story-tile-own .story-tile-name {
   padding: 7px 4px;
   color: var(--feed-ink);
