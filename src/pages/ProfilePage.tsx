@@ -601,7 +601,6 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
           {hasSpotlightPhoto && (
             <img className={`profile-cover-spotlight profile-cover-spotlight--${userRole}`} src={photoURL} alt="" aria-hidden="true" />
           )}
-          <span className="profile-cover-wordmark">RABONA <i>PROFILE</i></span>
           {isOwnProfile && (
             <label
               className="profile-cover-edit"
@@ -638,7 +637,6 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
           </div>
 
           <div className="profile-identity-copy">
-            <div className="profile-eyebrow"><span /> {roleLabel} · RABONA</div>
             <h1>{displayName}</h1>
             <div className="profile-identity-meta">
               <span className="profile-role-pill">{roleLabel}</span>
@@ -690,7 +688,6 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
         <section className="profile-admin-panel">
           <span className="profile-role-icon"><Icon name="whistle" /></span>
           <div>
-            <span className="profile-eyebrow"><span /> مساحة خاصة</span>
             <h2>إدارة مجتمع رابونا</h2>
             <p>أدوات الإشراف وإدارة المنصة موجودة في لوحة الإدارة، بعيداً عن ملفات اللاعبين والمدربين والأكاديميات.</p>
           </div>
@@ -705,7 +702,6 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
               <section className="profile-panel profile-coach-overview">
                 <div className="profile-panel-heading">
                   <div>
-                    <span className="profile-eyebrow"><span /> COACH PROFILE</span>
                     <h2>{stringOf(roleData.title) || 'الخبرة التدريبية'}</h2>
                   </div>
                   <Icon name="coach" />
@@ -724,7 +720,6 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
               <section className="profile-panel profile-academy-overview">
                 <div className="profile-panel-heading">
                   <div>
-                    <span className="profile-eyebrow"><span /> ACADEMY CENTER</span>
                     <h2>مجتمع الأكاديمية</h2>
                   </div>
                   <Icon name="cap" />
@@ -749,7 +744,6 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
             <section className="profile-panel profile-activity">
               <div className="profile-panel-heading profile-activity-heading">
                 <div>
-                  <span className="profile-eyebrow"><span /> RABONA COMMUNITY</span>
                   <h2>النشاط الكروي</h2>
                 </div>
                 {isOwnProfile && (
@@ -809,7 +803,7 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
               <>
                 <section className="profile-panel profile-detail-card">
                   <div className="profile-panel-heading">
-                    <div><span className="profile-eyebrow"><span /> COACH DETAILS</span><h2>الخبرات والتدريب</h2></div>
+                    <div><h2>الخبرات والتدريب</h2></div>
                     <Icon name="coach" />
                   </div>
                   <div className="profile-fact-list">
@@ -827,7 +821,7 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
                 {Array.isArray(roleData.plans) && roleData.plans.length > 0 && (
                   <section className="profile-panel profile-extra-card">
                     <div className="profile-panel-heading">
-                      <div><span className="profile-eyebrow"><span /> TRAINING</span><h2>البرامج التدريبية</h2></div>
+                      <div><h2>البرامج التدريبية</h2></div>
                       <Icon name="cal" />
                     </div>
                     <div className="profile-plan-list">
@@ -845,7 +839,7 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
               <>
                 <section className="profile-panel profile-detail-card">
                   <div className="profile-panel-heading">
-                    <div><span className="profile-eyebrow"><span /> ACADEMY PROFILE</span><h2>عن الأكاديمية</h2></div>
+                    <div><h2>عن الأكاديمية</h2></div>
                     <Icon name="cap" />
                   </div>
                   <div className="profile-fact-list">
@@ -866,7 +860,7 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
                 {academyFeatures.length > 0 && (
                   <section className="profile-panel profile-extra-card">
                     <div className="profile-panel-heading">
-                      <div><span className="profile-eyebrow"><span /> FACILITIES</span><h2>مميزات الأكاديمية</h2></div>
+                      <div><h2>مميزات الأكاديمية</h2></div>
                       <Icon name="star" />
                     </div>
                     <div className="profile-chip-list">
@@ -877,7 +871,7 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
                 {academyFormerPlayers.length > 0 && (
                   <section className="profile-panel profile-extra-card">
                     <div className="profile-panel-heading">
-                      <div><span className="profile-eyebrow"><span /> ALUMNI</span><h2>خريجو الأكاديمية</h2></div>
+                      <div><h2>خريجو الأكاديمية</h2></div>
                       <Icon name="users" />
                     </div>
                     <div className="profile-plan-list">
@@ -888,7 +882,7 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
                 {academyPlans.length > 0 && (
                   <section className="profile-panel profile-extra-card">
                     <div className="profile-panel-heading">
-                      <div><span className="profile-eyebrow"><span /> PROGRAMS</span><h2>برامج الأكاديمية</h2></div>
+                      <div><h2>برامج الأكاديمية</h2></div>
                       <Icon name="cal" />
                     </div>
                     <div className="profile-plan-list">
@@ -905,7 +899,6 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
             )}
 
             <section className="profile-brand-card">
-              <span>FEEL THE GAME.</span>
               <strong>عيش اللعبة<br />مع رابونا</strong>
               <i><Icon name="ball" /></i>
             </section>
