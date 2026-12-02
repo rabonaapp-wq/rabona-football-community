@@ -23,7 +23,11 @@ export function LoginPage({ onNavigate }: LoginPageProps) {
         onNavigate('signup');
       }
     } catch (err: any) {
-      if (err?.code !== 'auth/popup-closed-by-user') {
+      if (err?.code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `عنوان الموقع ${window.location.hostname} غير معتمد لتسجيل الدخول. افتح localhost أثناء التطوير، أو أضف النطاق إلى قائمة Authorized domains في Firebase Authentication.`
+        );
+      } else if (err?.code !== 'auth/popup-closed-by-user') {
         setAuthError('حدث خطأ أثناء تسجيل الدخول بحساب جوجل. حاول مرة أخرى.');
       }
     } finally {

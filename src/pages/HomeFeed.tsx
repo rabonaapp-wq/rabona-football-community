@@ -18,10 +18,8 @@ import {
 import { Icon } from '../components/Icons';
 import { Avatar } from '../components/Avatar';
 import { PageId } from '../components/Navigation';
-import { db } from '../lib/firebase';
-import { functions, storage } from '../lib/firebase';
-import { httpsCallable } from 'firebase/functions';
-import { ref, uploadBytes } from 'firebase/storage';
+import { db } from '../lib/firebaseDb';
+import { getFirebaseFunctions, getFirebaseStorage } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import { compressImage } from '../utils/imageCompressor';
@@ -82,8 +80,17 @@ interface StoryItem {
   expiresAt?: number;
 }
 
+function callCloudFunction(name: string, data: Record<string, unknown> = {}) {
+  return Promise.all([
+    getFirebaseFunctions(),
+    import('firebase/functions'),
+  ]).then(([functions, { httpsCallable }]) => httpsCallable(functions, name)(data));
+}
+
+type FeedFilter = 'for-you' | 'following' | 'players' | 'academies' | 'saved';
+
 export function HomeFeed({ onNavigate }: HomeFeedProps) {
-  const { currentUser: authUser, userProfile } = useAuth();
+  const { currentUser: authUser, userProfile, isAdmin, isAcademyOwner } = useAuth();
   const storyUploadRef = useRef<HTMLInputElement>(null);
   const [ownStory, setOwnStory] = useState<OwnStory | null>(null);
   const [stories, setStories] = useState<StoryItem[]>([]);
@@ -97,9 +104,19 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
   const [posts, setPosts] = useState<PostItem[]>(() => {
     try {
       const s = JSON.parse(localStorage.getItem('rabona_posts') || '[]');
-      if (Array.isArray(s)) return s;
+      if (Array.isArray(s)) return s.slice(0, 20);
     } catch {}
     return [];
+  });
+  const [feedFilter, setFeedFilter] = useState<FeedFilter>('for-you');
+  const [followedIds, setFollowedIds] = useState<Set<string>>(() => new Set());
+  const [savedPostIds, setSavedPostIds] = useState<Array<string | number>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('rabona_saved_posts') || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
   });
 
   const [poppingId, setPoppingId] = useState<string | number | null>(null);
@@ -223,6 +240,20 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     }
   }, [authUser?.uid]);
 
+  useEffect(() => {
+    if (!authUser?.uid) {
+      setFollowedIds(new Set());
+      return;
+    }
+
+    const followingRef = collection(db, 'following', authUser.uid, 'accounts');
+    return onSnapshot(
+      followingRef,
+      (snapshot) => setFollowedIds(new Set(snapshot.docs.map((followingDoc) => followingDoc.id))),
+      (error) => handleFirestoreError(error, OperationType.LIST, `following/${authUser.uid}/accounts`)
+    );
+  }, [authUser?.uid]);
+
   // Listen to local post changes for instantaneous rendering
   useEffect(() => {
     const handleLocalUpdate = () => {
@@ -232,7 +263,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
           setPosts((prev) => {
             const ids = new Set(prev.map((p) => p.id));
             const newOnes = s.filter((item: any) => !ids.has(item.id));
-            return [...newOnes, ...prev];
+            return [...newOnes, ...prev].slice(0, 50);
           });
         }
       } catch {}
@@ -359,6 +390,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     const isSaved = savedIds.includes(postId);
     const nextSavedIds = isSaved ? savedIds.filter((id) => id !== postId) : [...savedIds, postId];
     localStorage.setItem('rabona_saved_posts', JSON.stringify(nextSavedIds));
+    setSavedPostIds(nextSavedIds);
     setOpenPostMenu(null);
     setShareToast(isSaved ? 'تمت إزالة المنشور من المحفوظات.' : 'تم حفظ المنشور.');
   };
@@ -464,7 +496,10 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
         isLiked: false,
       };
       const existing = JSON.parse(localStorage.getItem('rabona_posts') || '[]');
-      localStorage.setItem('rabona_posts', JSON.stringify([localPost, ...existing]));
+      localStorage.setItem('rabona_posts', JSON.stringify([
+        localPost,
+        ...(Array.isArray(existing) ? existing : []),
+      ].slice(0, 20)));
       window.dispatchEvent(new Event('rabona_posts_changed'));
 
       setSharePost(null);
@@ -512,6 +547,38 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     userProfile?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'حسابي';
   const activePhoto = userProfile?.photoURL || authUser?.photoURL || '';
   const storyStorageKey = `rabona_story_${authUser?.uid || userProfile?.uid || 'guest'}`;
+  const visiblePosts = posts.filter((post) => {
+    if (feedFilter === 'following') return Boolean(post.authorUid && followedIds.has(post.authorUid));
+    if (feedFilter === 'players') return post.t === 'player' || post.t === 'coach';
+    if (feedFilter === 'academies') return post.t === 'academy';
+    if (feedFilter === 'saved') return savedPostIds.includes(post.id);
+    return true;
+  });
+  const trendingPosts = [...visiblePosts]
+    .filter((post) => post.likes + post.com > 0)
+    .sort((a, b) => b.likes + b.com - (a.likes + a.com))
+    .slice(0, 3);
+  const playerAuthors = new Map<string, PostItem>();
+  posts.forEach((post) => {
+    if (post.t === 'player' && post.authorUid && post.authorUid !== authUser?.uid && !playerAuthors.has(post.authorUid)) {
+      playerAuthors.set(post.authorUid, post);
+    }
+  });
+  const communityPlayers = Array.from(playerAuthors.values()).slice(0, 3);
+  const activeRoleLabel = userProfile?.role === 'academy'
+    ? 'أكاديمية'
+    : userProfile?.role === 'coach'
+      ? 'مدرب'
+      : isAdmin || userProfile?.role === 'admin'
+        ? 'إدارة رابونا'
+        : 'لاعب';
+  const activeProfileLabel = userProfile?.role === 'academy'
+    ? 'ملف الأكاديمية'
+    : userProfile?.role === 'coach'
+      ? 'ملفك التدريبي'
+      : isAdmin
+        ? 'ملف الإدارة'
+        : 'ملفك الكروي';
 
   useEffect(() => {
     try {
@@ -537,22 +604,14 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     const objectUrls: string[] = [];
     const loadFeed = async () => {
       try {
-        const getFeed = httpsCallable(functions, 'getStoryFeed');
-        const response = await getFeed({});
+        const response = await callCloudFunction('getStoryFeed');
         const remoteStories = (response.data as any[]) || [];
-        const getMediaUrl = httpsCallable(functions, 'getStoryMediaUrl');
         const idToken = await authUser.getIdToken();
         const withMedia = await Promise.all(remoteStories.map(async (story) => {
           try {
             let image = '';
-            let mediaUrl: string | undefined;
-            if (story.contentType !== 'text') {
-              const mediaResponse = await getMediaUrl({ storyId: story.storyId });
-              const mediaData = mediaResponse.data as { url?: string; thumbnailUrl?: string };
-              mediaUrl = mediaData.url;
-              const previewUrl = story.contentType === 'video'
-                ? mediaData.thumbnailUrl
-                : mediaData.url;
+            if (story.contentType !== 'text' && story.thumbnailUrl) {
+              const previewUrl = story.thumbnailUrl;
               if (previewUrl) {
                 const preview = await fetch(previewUrl, {
                   headers: { Authorization: `Bearer ${idToken}` },
@@ -573,7 +632,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
               authorName: story.ownerName || 'لاعب',
               authorPhoto: story.ownerPhoto || '',
               image,
-              mediaUrl: story.contentType === 'video' ? mediaUrl : undefined,
+              mediaUrl: story.contentType === 'video' ? story.mediaUrl : undefined,
               textContent: story.textContent || '',
               contentType: story.contentType,
               createdAt: story.createdAtMs || undefined,
@@ -658,17 +717,19 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
 
     setIsPublishingStory(true);
     try {
-      const createUpload = httpsCallable(functions, 'createStoryUpload');
-      const uploadResponse = await createUpload({
+      const uploadResponse = await callCloudFunction('createStoryUpload', {
         contentType: storyDraftFile.type,
         fileSize: storyDraftFile.size,
       });
       const { storyId, mediaPath } = uploadResponse.data as { storyId: string; mediaPath: string };
+      const [{ ref, uploadBytes }, storage] = await Promise.all([
+        import('firebase/storage'),
+        getFirebaseStorage(),
+      ]);
       await uploadBytes(ref(storage, mediaPath), storyDraftFile, {
         contentType: storyDraftFile.type,
       });
-      const publish = httpsCallable(functions, 'publishStory');
-      await publish({ storyId, mentions: [], links: [] });
+      await callCloudFunction('publishStory', { storyId, mentions: [], links: [] });
       const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
       const nextStory = { image: storyDraft, seen: false, expiresAt };
       localStorage.setItem(storyStorageKey, JSON.stringify(nextStory));
@@ -687,13 +748,12 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     if (!text?.trim()) return;
     try {
       setIsPublishingStory(true);
-      const createUpload = httpsCallable(functions, 'createStoryUpload');
-      const uploadResponse = await createUpload({
+      const uploadResponse = await callCloudFunction('createStoryUpload', {
         contentType: 'text/plain',
         textContent: text.trim(),
       });
       const { storyId } = uploadResponse.data as { storyId: string };
-      await httpsCallable(functions, 'publishStory')({ storyId, mentions: [], links: [] });
+      await callCloudFunction('publishStory', { storyId, mentions: [], links: [] });
     } catch (error) {
       console.error('Unable to publish text story:', error);
     } finally {
@@ -710,7 +770,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     }
 
     localStorage.setItem(`rabona_story_seen_${authUser?.uid || 'guest'}_${story.id}`, '1');
-    void httpsCallable(functions, 'recordStoryView')({ storyId: story.storyId }).catch((error) => {
+    void callCloudFunction('recordStoryView', { storyId: story.storyId }).catch((error) => {
       console.error(`Unable to record Story view ${story.storyId}:`, error);
     });
   };
@@ -774,9 +834,90 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
 
   return (
     <div className="wrap-feed">
-      {/* ── Feed Section ── */}
+      <aside className="football-center" aria-label="المركز الكروي">
+        <section className="football-widget">
+          <header className="widget-heading">
+            <div>
+              <span className="widget-eyebrow">RABONA CENTER</span>
+              <h2>المباريات</h2>
+            </div>
+            <span className="match-status unavailable">
+              <i />
+              لا توجد بيانات
+            </span>
+          </header>
+          <div className="match-empty">
+            <Icon name="ball" />
+            <p>لا تتوفر بيانات موثوقة للمباريات المباشرة حالياً.</p>
+          </div>
+        </section>
+
+        <section className="football-widget">
+          <header className="widget-heading">
+            <h2>الأكثر تفاعلاً</h2>
+            <span className="widget-caption">في رابونا</span>
+          </header>
+          {trendingPosts.length > 0 ? (
+            <div className="trending-list">
+              {trendingPosts.map((post, index) => (
+                <button
+                  type="button"
+                  className="trending-item"
+                  key={post.id}
+                  onClick={() => document.getElementById(`post-${post.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                >
+                  <span className="trending-rank">{String(index + 1).padStart(2, '0')}</span>
+                  <span className="trending-copy">
+                    <strong>{post.n}</strong>
+                    <span>{post.txt || 'شارك نتيجة أو صورة من الملعب'}</span>
+                    <small>{post.likes + post.com} تفاعل</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="widget-empty">سيظهر المحتوى الرائج مع تفاعل المجتمع.</p>
+          )}
+        </section>
+
+        <section className="football-widget">
+          <header className="widget-heading">
+            <h2>مواعيدك القادمة</h2>
+          </header>
+          <p className="widget-empty">راجع حجوزاتك ومواعيد تدريباتك.</p>
+          <button type="button" className="widget-link" onClick={() => onNavigate('bookings')}>
+            عرض المواعيد
+            <Icon name="back" />
+          </button>
+        </section>
+
+        {communityPlayers.length > 0 && (
+          <section className="football-widget">
+            <header className="widget-heading">
+              <h2>لاعبون من المجتمع</h2>
+            </header>
+            <div className="community-player-list">
+              {communityPlayers.map((player) => (
+                <button
+                  type="button"
+                  className="community-player"
+                  key={player.authorUid}
+                  onClick={() => onNavigate('profile', { uid: player.authorUid })}
+                >
+                  <Avatar name={player.n} seed={player.s} size={38} img={player.authorPhoto} />
+                  <span>
+                    <strong>{player.n}</strong>
+                    <small>لاعب</small>
+                  </span>
+                  <Icon name="back" />
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+      </aside>
+
       <main className="feed">
-        {/* Stories row */}
         <section className="story-panel">
           <header className="story-head">
             <h2>القصص</h2>
@@ -831,7 +972,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                   >
                     <div className="story-tile-photo">
                       {(story.image || story.authorPhoto) && (
-                        <img src={story.image || story.authorPhoto} alt="" />
+                        <img src={story.image || story.authorPhoto} alt="" loading="lazy" decoding="async" />
                       )}
                     </div>
                     <span className="story-tile-avatar">
@@ -845,6 +986,25 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
             <input ref={storyUploadRef} type="file" accept="image/*,video/*" onChange={handleStoryUpload} hidden />
           </div>
         </section>
+
+        <nav className="feed-tabs" aria-label="تصفية المنشورات">
+          {([
+            ['for-you', 'لك'],
+            ['following', 'المتابَعون'],
+            ['players', 'اللاعبون'],
+            ['academies', 'الأكاديميات'],
+          ] as const).map(([filter, label]) => (
+            <button
+              type="button"
+              key={filter}
+              className={feedFilter === filter ? 'active' : ''}
+              aria-pressed={feedFilter === filter}
+              onClick={() => setFeedFilter(filter)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
 
         {activeStory && (
           <div
@@ -879,7 +1039,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                   type="button"
                   className="story-publish"
                   onClick={() => {
-                    void httpsCallable(functions, 'toggleStoryLike')({ storyId: activeStory.storyId }).catch((error) => {
+                    void callCloudFunction('toggleStoryLike', { storyId: activeStory.storyId }).catch((error) => {
                       console.error(`Unable to update Story like ${activeStory.storyId}:`, error);
                     });
                   }}
@@ -960,13 +1120,14 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
 
         {/* Section title */}
         <div className="feed-section-head">
-          <h2>آخر المنشورات</h2>
+          <h2>{feedFilter === 'saved' ? 'المنشورات المحفوظة' : 'آخر المنشورات'}</h2>
+          <span className="feed-post-count">{visiblePosts.length}</span>
         </div>
 
         {/* Posts list */}
         <div style={{ display: 'contents' }}>
-          {posts.map((p) => (
-            <article key={p.id} className="card post">
+          {visiblePosts.map((p) => (
+            <article key={p.id} id={`post-${p.id}`} className="card post">
               {/* Post Header */}
               <div className="ph">
                 <div
@@ -985,7 +1146,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                     <div className="n">
                       {p.n}
                       <span className={`tag ${p.t === 'player' ? 'pl' : ''}`}>
-                        {p.t === 'academy' ? 'أكاديمية' : 'لاعب'}
+                        {p.t === 'academy' ? 'أكاديمية' : p.t === 'coach' ? 'مدرب' : 'لاعب'}
                       </span>
                     </div>
                     <div className="m">{p.time}</div>
@@ -1045,7 +1206,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                         onClick={() => handleSavePost(p.id)}
                         style={{ display: 'block', width: '100%', padding: '10px', textAlign: 'right', color: 'var(--white)' }}
                       >
-                        حفظ
+                        {savedPostIds.includes(p.id) ? 'إزالة من المحفوظات' : 'حفظ'}
                       </button>
                     </div>
                   )}
@@ -1083,7 +1244,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                   onDoubleClick={() => handleDoubleClick(p.id)}
                 >
                   {p.media && (
-                  <img src={p.media} alt="" />
+                  <img src={p.media} alt="" loading="lazy" decoding="async" />
                   )}
 
                   {/* Overlays */}
@@ -1194,20 +1355,41 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
             </article>
           ))}
 
-          {posts.length === 0 && (
+          {visiblePosts.length === 0 && (
             <section className="empty-feed">
               <div className="empty-feed-copy">
                 <span className="empty-feed-icon"><Icon name="ball" /></span>
-                <h3>لسه مفيش منشورات</h3>
-                <p>اكتشف الأكاديميات الرياضية أو شارك أول منشور لك في رابونا.</p>
+                <h3>
+                  {feedFilter === 'saved'
+                    ? 'لا توجد منشورات محفوظة'
+                    : feedFilter === 'following'
+                      ? 'لا توجد منشورات من الحسابات التي تتابعها'
+                      : feedFilter === 'academies'
+                        ? 'لا توجد منشورات أكاديميات حالياً'
+                        : feedFilter === 'players'
+                          ? 'لا توجد منشورات لاعبين حالياً'
+                          : 'لسه مفيش منشورات'}
+                </h3>
+                <p>
+                  {feedFilter === 'following'
+                    ? 'تابع لاعبين وأكاديميات ليظهر محتواهم هنا.'
+                    : feedFilter === 'saved'
+                      ? 'احفظ أي منشور يعجبك لتعود إليه لاحقاً.'
+                      : 'اكتشف الأكاديميات الرياضية أو شارك أول منشور لك في رابونا.'}
+                </p>
                 <div className="empty-feed-actions">
-                  <button type="button" className="empty-feed-action" onClick={() => onNavigate('academies')}>
-                    <Icon name="cap" />
-                    <span>اكتشف الأكاديميات</span>
-                  </button>
-                  <button type="button" className="empty-feed-action secondary" onClick={() => onNavigate('new-post')}>
-                    <Icon name="plus" />
-                    <span>اكتب أول منشور</span>
+                  {feedFilter !== 'saved' && (
+                    <button type="button" className="empty-feed-action" onClick={() => onNavigate('academies')}>
+                      <Icon name="cap" />
+                      <span>اكتشف الأكاديميات</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="empty-feed-action secondary"
+                    onClick={() => feedFilter === 'saved' ? setFeedFilter('for-you') : onNavigate('new-post')}
+                  >
+                    {feedFilter === 'saved' ? 'العودة للخلاصة' : <><Icon name="plus" /><span>اكتب أول منشور</span></>}
                   </button>
                 </div>
               </div>
@@ -1215,6 +1397,67 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
           )}
         </div>
       </main>
+
+      <aside className="community-sidebar" aria-label="عالمك الكروي">
+        <button type="button" className="community-profile" onClick={() => onNavigate('profile')}>
+          <Avatar name={activeDisplayName} seed={1} size={50} img={activePhoto} />
+          <span className="community-profile-copy">
+            <strong>{activeDisplayName}</strong>
+            <small>{activeRoleLabel}</small>
+          </span>
+          <span className="community-profile-action">ملفي <Icon name="back" /></span>
+        </button>
+
+        <section className="community-widget">
+          <h2>عالمك الكروي</h2>
+          <button type="button" className="community-link" onClick={() => onNavigate('profile')}>
+            <Icon name={userProfile?.role === 'academy' ? 'cap' : userProfile?.role === 'coach' ? 'coach' : isAdmin ? 'whistle' : 'playerBall'} />
+            <span>{activeProfileLabel}</span>
+            <Icon name="back" />
+          </button>
+          {isAcademyOwner && (
+            <button type="button" className="community-link" onClick={() => onNavigate('admin')}>
+              <Icon name="cap" />
+              <span>إدارة الأكاديمية</span>
+              <Icon name="back" />
+            </button>
+          )}
+          {isAdmin && !isAcademyOwner && (
+            <button type="button" className="community-link" onClick={() => onNavigate('admin')}>
+              <Icon name="whistle" />
+              <span>لوحة الإدارة</span>
+              <Icon name="back" />
+            </button>
+          )}
+          <button type="button" className="community-link" onClick={() => onNavigate('academies')}>
+            <Icon name="cap" />
+            <span>اكتشف الأكاديميات</span>
+            <Icon name="back" />
+          </button>
+          <button type="button" className="community-link" onClick={() => onNavigate('bookings')}>
+            <Icon name="cal" />
+            <span>مواعيدي</span>
+            <Icon name="back" />
+          </button>
+          <button
+            type="button"
+            className={`community-link ${feedFilter === 'saved' ? 'active' : ''}`}
+            aria-pressed={feedFilter === 'saved'}
+            onClick={() => setFeedFilter('saved')}
+          >
+            <Icon name="rec" />
+            <span>المنشورات المحفوظة</span>
+            {savedPostIds.length > 0 && <small>{savedPostIds.length}</small>}
+          </button>
+          <button type="button" className="community-link" onClick={() => onNavigate('settings')}>
+            <Icon name="gear" />
+            <span>الإعدادات</span>
+            <Icon name="back" />
+          </button>
+        </section>
+
+        <p className="community-footnote">RABONA · FEEL THE GAME</p>
+      </aside>
 
       {/* ── Comments Modal ── */}
       {activeCommentPost && (

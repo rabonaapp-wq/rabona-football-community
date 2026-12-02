@@ -153,12 +153,12 @@ service cloud.firestore {
       allow get: if true;
       allow list: if false;
       allow create: if isSignedIn() && (isAdmin() || isOwner(userId)) &&
-        incoming().keys().hasOnly(['uid', 'displayName', 'photoURL', 'coverURL', 'bio', 'role', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'displayName', 'photoURL', 'cardPhotoURL', 'coverURL', 'bio', 'role', 'updatedAt']) &&
         incoming().uid == userId &&
         (incoming().role in ['player', 'coach', 'academy'] ||
           (incoming().role == 'admin' && isAdmin()));
       allow update: if isSignedIn() && (isAdmin() || isOwner(userId)) &&
-        incoming().keys().hasOnly(['uid', 'displayName', 'photoURL', 'coverURL', 'bio', 'role', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'displayName', 'photoURL', 'cardPhotoURL', 'coverURL', 'bio', 'role', 'updatedAt']) &&
         incoming().uid == userId &&
         (isAdmin() || (incoming().role in ['player', 'coach', 'academy'] &&
           (!('role' in existing()) || incoming().role == existing().role)));

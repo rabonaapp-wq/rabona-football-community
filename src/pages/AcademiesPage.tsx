@@ -5,7 +5,7 @@ import { Avatar } from '../components/Avatar';
 import { Stars } from '../components/Stars';
 import { PitchArt } from '../components/PitchArt';
 import { PageId } from '../components/Navigation';
-import { db } from '../lib/firebase';
+import { db } from '../lib/firebaseDb';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import { useAuth } from '../context/AuthContext';
 

@@ -6,7 +6,7 @@ import { Stars } from '../components/Stars';
 import { PitchArt } from '../components/PitchArt';
 import { PageId } from '../components/Navigation';
 import { ACADEMIES_DATA, AcademyItem } from './AcademiesPage';
-import { db } from '../lib/firebase';
+import { db } from '../lib/firebaseDb';
 import { useAuth } from '../context/AuthContext';
 import { createPayment } from '../lib/paymentApi';
 import { DemoCheckoutPage } from './DemoCheckoutPage';

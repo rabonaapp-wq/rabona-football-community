@@ -62,14 +62,15 @@ const GOVS = [
 ];
 
 const POSITIONS = [
-  { id: '1', label: 'مهاجم', val: 'مهاجم', left: '50%', top: '15%' },
-  { id: '2', label: 'جناح', val: 'جناح', left: '15%', top: '30%' },
-  { id: '3', label: 'جناح', val: 'جناح', left: '85%', top: '30%' },
-  { id: '4', label: 'وسط', val: 'لاعب وسط', left: '50%', top: '47%' },
-  { id: '5', label: 'ظهير', val: 'ظهير', left: '13%', top: '64%' },
-  { id: '6', label: 'ظهير', val: 'ظهير', left: '87%', top: '64%' },
-  { id: '7', label: 'مدافع', val: 'مدافع', left: '50%', top: '72%' },
-  { id: '8', label: 'حارس', val: 'حارس مرمى', left: '50%', top: '90%' },
+  { id: '1', label: 'ST', val: 'ST', left: '50%', top: '15%' },
+  { id: '2', label: 'LW', val: 'LW', left: '15%', top: '30%' },
+  { id: '3', label: 'RW', val: 'RW', left: '85%', top: '30%' },
+  { id: '4', label: 'CAM', val: 'CAM', left: '50%', top: '42%' },
+  { id: '5', label: 'CM', val: 'CM', left: '50%', top: '55%' },
+  { id: '6', label: 'LB', val: 'LB', left: '13%', top: '68%' },
+  { id: '7', label: 'RB', val: 'RB', left: '87%', top: '68%' },
+  { id: '8', label: 'CB', val: 'CB', left: '50%', top: '77%' },
+  { id: '9', label: 'GK', val: 'GK', left: '50%', top: '90%' },
 ];
 
 const ACADEMY_FEATURES = [
@@ -882,7 +883,7 @@ export function SignupPage({ onNavigate, initialAccountType }: SignupPageProps) 
           id="p2"
         >
           <h1>إزاي بتلعب؟</h1>
-          <p className="sub">اختار قدمك المفضلة ومركزك في الملعب.</p>
+          <p className="sub">اختار قدمك المفضلة ومركزك في الملعب. هنستخدم اختصار المركز في بطاقة اللاعب.</p>
           <div className="fields">
             <div className={`opts ${badFoot ? 'bad' : ''}`} id="foot" data-f>
               <div className="lb" style={{ gridColumn: '1/-1', margin: 0 }}>
@@ -914,7 +915,7 @@ export function SignupPage({ onNavigate, initialAccountType }: SignupPageProps) 
             </div>
 
             <div className={badPos ? 'bad' : ''} id="pos" data-f>
-              <div className="lb">المركز · اضغط على مكانك في الملعب</div>
+              <div className="lb">المركز · اختار مركزك من الملعب (ST، CM، CAM وغيرها)</div>
               <div className="pitchbox">
                 <svg viewBox="0 0 300 400" preserveAspectRatio="none" aria-hidden="true">
                   <rect x="10" y="10" width="280" height="380" />
@@ -1866,6 +1867,7 @@ export function SignupPage({ onNavigate, initialAccountType }: SignupPageProps) 
                     accept="image/*"
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = '';
                       if (file) {
                         try {
                           const compressed = await compressImage(file, 400, 400, 0.82);
