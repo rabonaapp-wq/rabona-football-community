@@ -1,4 +1,5 @@
-import { onCall } from 'firebase-functions/v2/https';
+import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { getApp } from 'firebase-admin/app';
 import { Timestamp } from 'firebase-admin/firestore';
 import { db } from './context.js';
 import { accountIsActive, assertAccountActive, isBlockedBetween, requireAuth } from './authorization.js';
@@ -25,20 +26,33 @@ export const getStoryFeed = onCall(async (request) => {
       .where('ownerId', 'in', batch)
       .where('publicationStatus', '==', 'ACTIVE')
       .orderBy('createdAt', 'desc')
-      .limit(50)
+      .limit(20)
       .get();
     active.push(...snap.docs.map((doc) => doc.data()).filter((story) => story.expiresAt?.toMillis() > now.toMillis()));
   }
 
   active.sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
-  return active.slice(0, 50).map((story) => ({
-    storyId: story.storyId,
-    ownerId: story.ownerId,
-    ownerName: story.ownerName || null,
-    ownerPhoto: story.ownerPhoto || null,
-    contentType: story.contentType,
-    textContent: story.textContent || null,
-    createdAtMs: story.createdAt?.toMillis?.() || null,
-    expiresAtMs: story.expiresAt?.toMillis?.() || null,
-  }));
+  const projectId = getApp().options.projectId;
+  if (!projectId) throw new HttpsError('internal', 'Firebase project is not configured.');
+
+  return active.slice(0, 12).map((story) => {
+    const mediaUrl = story.contentType === 'text'
+      ? undefined
+      : `https://us-central1-${projectId}.cloudfunctions.net/streamStoryMedia?storyId=${encodeURIComponent(story.storyId)}`;
+    const thumbnailUrl = mediaUrl && story.thumbnailPath
+      ? `${mediaUrl}&variant=thumbnail`
+      : story.contentType === 'photo' ? mediaUrl : undefined;
+    return {
+      storyId: story.storyId,
+      ownerId: story.ownerId,
+      ownerName: story.ownerName || null,
+      ownerPhoto: story.ownerPhoto || null,
+      contentType: story.contentType,
+      textContent: story.textContent || null,
+      mediaUrl: mediaUrl || null,
+      thumbnailUrl: thumbnailUrl || null,
+      createdAtMs: story.createdAt?.toMillis?.() || null,
+      expiresAtMs: story.expiresAt?.toMillis?.() || null,
+    };
+  });
 });

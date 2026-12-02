@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   User as FirebaseUser,
   signInWithPopup,
@@ -7,8 +7,7 @@ import {
   deleteUser,
   reauthenticateWithPopup,
 } from 'firebase/auth';
-import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, serverTimestamp, where, writeBatch } from 'firebase/firestore';
-import { auth, db, googleProvider } from '../lib/firebase';
+import { auth, getFirebaseDb, googleProvider } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 
 export type UserRole = 'player' | 'coach' | 'academy' | 'admin';
@@ -18,6 +17,7 @@ export interface UserProfile {
   email: string;
   displayName: string;
   photoURL?: string;
+  cardPhotoURL?: string;
   coverURL?: string;
   bio?: string;
   role?: UserRole;
@@ -43,6 +43,7 @@ interface AuthContextType {
   signOut: () => Promise<void>;
   registerProfile: (role: UserRole, details: any) => Promise<void>;
   updateUserMedia: (photoURL?: string, coverURL?: string, bio?: string) => Promise<void>;
+  updatePlayerCardPhoto: (cardPhotoURL: string) => Promise<boolean>;
   deleteAccount: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -60,9 +61,18 @@ const AuthContext = createContext<AuthContextType>({
   signOut: async () => {},
   registerProfile: async () => {},
   updateUserMedia: async () => {},
+  updatePlayerCardPhoto: async () => false,
   deleteAccount: async () => {},
   refreshProfile: async () => {},
 });
+
+async function loadFirestoreServices() {
+  const [firestore, db] = await Promise.all([
+    import('firebase/firestore/lite'),
+    getFirebaseDb(),
+  ]);
+  return { firestore, db };
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
@@ -74,6 +84,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return null;
     }
   });
+  const pendingProfileFetches = useRef(new Map<string, Promise<UserProfile | null>>());
   const [loading, setLoading] = useState(true);
   const [isNewUser, setIsNewUser] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -88,83 +99,109 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem('rabona_active_account', nextAccount);
   };
 
-  const fetchProfile = async (user: FirebaseUser, syncPublicProfile = true) => {
-    try {
-      const token = await user.getIdTokenResult(true);
-      const adminSnapshot = await getDoc(doc(db, 'admins', user.uid));
-      setIsAdmin(token.claims.admin === true || adminSnapshot.exists());
-      const userDocRef = doc(db, 'users', user.uid);
-      const snap = await getDoc(userDocRef);
-      const academySnapshot = await getDoc(doc(db, 'academies', user.uid));
-      setIsAcademyOwner(academySnapshot.exists() && academySnapshot.data().ownerUid === user.uid);
-      if (!academySnapshot.exists() && activeAccount === 'academy') {
-        switchAccount('personal');
-      }
+  const fetchProfile = (user: FirebaseUser, syncPublicProfile = true): Promise<UserProfile | null> => {
+    const requestKey = `${user.uid}:${syncPublicProfile}`;
+    const pendingRequest = pendingProfileFetches.current.get(requestKey);
+    if (pendingRequest) return pendingRequest;
 
-      if (snap.exists()) {
-        const data = snap.data();
-        let roleData = null;
-
-        if (data.role === 'player') {
-          const pSnap = await getDoc(doc(db, 'players', user.uid));
-          if (pSnap.exists()) roleData = pSnap.data();
-        } else if (data.role === 'coach') {
-          const cSnap = await getDoc(doc(db, 'coaches', user.uid));
-          if (cSnap.exists()) roleData = cSnap.data();
-        } else if (data.role === 'academy') {
-          const aSnap = await getDoc(doc(db, 'academies', user.uid));
-          if (aSnap.exists()) roleData = aSnap.data();
+    const request = (async (): Promise<UserProfile | null> => {
+      let phase = 'loading profile services';
+      try {
+        const { firestore, db } = await loadFirestoreServices();
+        const { doc, getDoc, setDoc, serverTimestamp } = firestore;
+        phase = 'reading the authentication token';
+        const token = await user.getIdTokenResult();
+        let adminDocumentExists = false;
+        if (token.claims.admin !== true) {
+          try {
+            const adminSnapshot = await getDoc(doc(db, 'admins', user.uid));
+            adminDocumentExists = adminSnapshot.exists();
+          } catch (error) {
+            console.warn('Unable to verify the admin document; using token claims only.', error);
+          }
         }
-        const academyData = academySnapshot.exists() ? academySnapshot.data() : undefined;
+        setIsAdmin(token.claims.admin === true || adminDocumentExists);
 
-        const profile: UserProfile = {
-          uid: user.uid,
-          email: user.email || '',
-          displayName: data.displayName || user.displayName || 'لاعب',
-          photoURL: data.photoURL || user.photoURL || '',
-          coverURL: data.coverURL || '',
-          bio: data.bio || '',
-          role: data.role,
-          isRegistered: true,
-          playerData: data.role === 'player' ? roleData : undefined,
-          coachData: data.role === 'coach' ? roleData : undefined,
-          academyData: academyData || (data.role === 'academy' ? roleData : undefined),
-          hasAcademy: Boolean(academyData),
-        };
+        phase = 'loading the user document';
+        const snap = await getDoc(doc(db, 'users', user.uid));
+        phase = 'loading academy ownership';
+        const academySnapshot = await getDoc(doc(db, 'academies', user.uid));
+        setIsAcademyOwner(academySnapshot.exists() && academySnapshot.data().ownerUid === user.uid);
+        if (!academySnapshot.exists() && activeAccount === 'academy') {
+          switchAccount('personal');
+        }
 
-        setUserProfile(profile);
-        setIsNewUser(false);
-        if (syncPublicProfile) {
-          await setDoc(doc(db, 'publicProfiles', user.uid), {
+        if (snap.exists()) {
+          const data = snap.data();
+          let roleData = null;
+
+          if (data.role === 'player') {
+            phase = 'loading the player document';
+            const playerSnapshot = await getDoc(doc(db, 'players', user.uid));
+            if (playerSnapshot.exists()) roleData = playerSnapshot.data();
+          } else if (data.role === 'coach') {
+            phase = 'loading the coach document';
+            const coachSnapshot = await getDoc(doc(db, 'coaches', user.uid));
+            if (coachSnapshot.exists()) roleData = coachSnapshot.data();
+          } else if (data.role === 'academy') {
+            phase = 'loading the academy document';
+            const academyRoleSnapshot = await getDoc(doc(db, 'academies', user.uid));
+            if (academyRoleSnapshot.exists()) roleData = academyRoleSnapshot.data();
+          }
+          const academyData = academySnapshot.exists() ? academySnapshot.data() : undefined;
+
+          const profile: UserProfile = {
             uid: user.uid,
-            displayName: profile.displayName,
-            photoURL: profile.photoURL || '',
-            coverURL: profile.coverURL || '',
-            bio: profile.bio || '',
-            role: profile.role || 'player',
-            updatedAt: serverTimestamp(),
-          }, { merge: true });
+            email: user.email || '',
+            displayName: data.displayName || user.displayName || 'لاعب',
+            photoURL: data.photoURL || user.photoURL || '',
+            cardPhotoURL: data.cardPhotoURL || roleData?.cardPhotoURL || '',
+            coverURL: data.coverURL || '',
+            bio: data.bio || '',
+            role: data.role,
+            isRegistered: true,
+            playerData: data.role === 'player' ? roleData : undefined,
+            coachData: data.role === 'coach' ? roleData : undefined,
+            academyData: academyData || (data.role === 'academy' ? roleData : undefined),
+            hasAcademy: Boolean(academyData),
+          };
+
+          setUserProfile(profile);
+          setIsNewUser(false);
+          if (syncPublicProfile) {
+            void setDoc(doc(db, 'publicProfiles', user.uid), {
+              uid: user.uid,
+              displayName: profile.displayName,
+              photoURL: profile.photoURL || '',
+              coverURL: profile.coverURL || '',
+              bio: profile.bio || '',
+              role: profile.role || 'player',
+              updatedAt: serverTimestamp(),
+            }, { merge: true }).catch((error: unknown) => {
+              console.warn('Unable to sync the public profile projection; the signed-in profile remains available.', error);
+            });
+          }
+          localStorage.setItem('rabona_user', JSON.stringify({
+            ...profile,
+            firstName: roleData?.firstName || profile.displayName.split(' ')[0] || 'لاعب',
+            lastName: roleData?.lastName || profile.displayName.split(' ')[1] || '',
+            type: data.role,
+            position: roleData?.position || 'لاعب',
+            foot: roleData?.foot || '',
+            number: roleData?.number || '',
+            photo: data.photoURL || user.photoURL || '',
+            cardPhotoURL: profile.cardPhotoURL || '',
+            cover: data.coverURL || '',
+            bio: data.bio || roleData?.bio || '',
+            academyName: academyData?.name || roleData?.name || profile.displayName,
+            address: {
+              governorate: roleData?.governorate || '',
+              city: roleData?.city || '',
+            },
+          }));
+          return profile;
         }
-        localStorage.setItem('rabona_user', JSON.stringify({
-          ...profile,
-          firstName: roleData?.firstName || profile.displayName.split(' ')[0] || 'لاعب',
-          lastName: roleData?.lastName || profile.displayName.split(' ')[1] || '',
-          type: data.role,
-          position: roleData?.position || 'لاعب',
-          foot: roleData?.foot || 'يمنى',
-          number: roleData?.number || '10',
-          photo: data.photoURL || user.photoURL || '',
-          cover: data.coverURL || '',
-          bio: data.bio || roleData?.bio || '',
-          academyName: academyData?.name || roleData?.name || profile.displayName,
-          address: {
-            governorate: roleData?.governorate || '',
-            city: roleData?.city || '',
-          },
-        }));
-        return profile;
-      } else {
-        // User is logged into Google, but hasn't completed Rabona profile yet
+
         const draftProfile: UserProfile = {
           uid: user.uid,
           email: user.email || '',
@@ -176,11 +213,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUserProfile(draftProfile);
         setIsNewUser(true);
         return draftProfile;
+      } catch (error) {
+        console.error(`Error fetching user profile while ${phase}:`, error);
+        return null;
       }
-    } catch (err) {
-      console.error('Error fetching user profile:', err);
-      return null;
-    }
+    })();
+
+    pendingProfileFetches.current.set(requestKey, request);
+    const clearPendingRequest = () => {
+      if (pendingProfileFetches.current.get(requestKey) === request) {
+        pendingProfileFetches.current.delete(requestKey);
+      }
+    };
+    void request.then(clearPendingRequest, clearPendingRequest);
+    return request;
   };
 
   useEffect(() => {
@@ -243,6 +289,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     const user = auth.currentUser;
     const uid = user.uid;
+    const { firestore, db } = await loadFirestoreServices();
+    const { doc, getDoc, setDoc, serverTimestamp, writeBatch } = firestore;
     const userRef = doc(db, 'users', uid);
     const existing = await getDoc(userRef);
     const existingData = existing.exists() ? existing.data() : null;
@@ -286,8 +334,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         firstName: details.firstName || '',
         lastName: details.lastName || '',
         dob: details.dob || '',
-        foot: details.foot || 'يمنى',
-        position: details.position || 'مهاجم',
+        foot: details.foot || '',
+        position: details.position || '',
         governorate: details.governorate || '',
         city: details.city || '',
         address: details.address || '',
@@ -426,8 +474,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           firstName: details.firstName || '',
           lastName: details.lastName || '',
           dob: details.dob || '',
-          foot: details.foot || 'يمنى',
-          position: details.position || 'مهاجم',
+          foot: details.foot || '',
+          position: details.position || '',
           governorate: details.governorate || '',
           city: details.city || '',
           address: details.address || '',
@@ -531,6 +579,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!auth.currentUser) return;
     const uid = auth.currentUser.uid;
     const user = auth.currentUser;
+    const { firestore, db } = await loadFirestoreServices();
+    const { doc, getDoc, setDoc, serverTimestamp } = firestore;
     const userRef = doc(db, 'users', uid);
 
     try {
@@ -591,12 +641,62 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const updatePlayerCardPhoto = async (cardPhotoURL: string) => {
+    const user = auth.currentUser;
+    const profile = userProfile;
+    if (!user || profile?.role !== 'player') {
+      throw new Error('A signed-in player account is required to save a player card photo.');
+    }
+
+    const { firestore, db } = await loadFirestoreServices();
+    const { doc, setDoc, serverTimestamp } = firestore;
+    const playerRef = doc(db, 'players', user.uid);
+    const publicProfileRef = doc(db, 'publicProfiles', user.uid);
+
+    try {
+      await setDoc(playerRef, { cardPhotoURL, updatedAt: serverTimestamp() }, { merge: true });
+      setUserProfile((previous) => previous ? {
+        ...previous,
+        cardPhotoURL,
+        playerData: { ...previous.playerData, cardPhotoURL },
+      } : previous);
+
+      try {
+        const stored = JSON.parse(localStorage.getItem('rabona_user') || '{}');
+        localStorage.setItem('rabona_user', JSON.stringify({ ...stored, cardPhotoURL }));
+      } catch (error) {
+        console.error('Unable to cache player card photo:', error);
+      }
+
+      try {
+        await setDoc(publicProfileRef, {
+          uid: user.uid,
+          displayName: profile.displayName,
+          photoURL: profile.photoURL || '',
+          cardPhotoURL,
+          coverURL: profile.coverURL || '',
+          bio: profile.bio || '',
+          role: profile.role,
+          updatedAt: serverTimestamp(),
+        }, { merge: true });
+        return true;
+      } catch (error) {
+        console.warn('Card photo saved to the player record but could not be published to public profiles. Deploy the updated Firestore rules to enable public card photos.', error);
+        return false;
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `players/${user.uid}`);
+    }
+  };
+
   const deleteAccount = async () => {
     const user = auth.currentUser;
     if (!user) return;
 
     const uid = user.uid;
     await reauthenticateWithPopup(user, googleProvider);
+    const { firestore, db } = await loadFirestoreServices();
+    const { collection, deleteDoc, doc, getDocs, query, where, writeBatch } = firestore;
     const postsSnapshot = await getDocs(query(collection(db, 'posts'), where('authorUid', '==', uid)));
     const bookingsSnapshot = await getDocs(query(collection(db, 'bookings'), where('userUid', '==', uid)));
     const refs = [
@@ -643,6 +743,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signOut,
         registerProfile,
         updateUserMedia,
+        updatePlayerCardPhoto,
         deleteAccount,
         refreshProfile,
       }}

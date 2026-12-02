@@ -1,19 +1,20 @@
-import { useState, useEffect } from 'react';
+import { lazy, Suspense, useState, useEffect } from 'react';
 import { Navigation, PageId } from './components/Navigation';
-import { HomeFeed } from './pages/HomeFeed';
-import { AcademiesPage } from './pages/AcademiesPage';
-import { AcademyDetailPage } from './pages/AcademyDetailPage';
-import { BookingsPage } from './pages/BookingsPage';
-import { ProfilePage } from './pages/ProfilePage';
-import { NewPostPage } from './pages/NewPostPage';
-import { AdminDashboard } from './pages/AdminDashboard';
-import { LoginPage } from './pages/LoginPage';
-import { SignupPage } from './pages/SignupPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { NotificationsPage } from './pages/NotificationsPage';
-import { StorePage } from './pages/StorePage';
-import { DemoCheckoutPage } from './pages/DemoCheckoutPage';
 import { useAuth } from './context/AuthContext';
+
+const HomeFeed = lazy(() => import('./pages/HomeFeed').then((module) => ({ default: module.HomeFeed })));
+const AcademiesPage = lazy(() => import('./pages/AcademiesPage').then((module) => ({ default: module.AcademiesPage })));
+const AcademyDetailPage = lazy(() => import('./pages/AcademyDetailPage').then((module) => ({ default: module.AcademyDetailPage })));
+const BookingsPage = lazy(() => import('./pages/BookingsPage').then((module) => ({ default: module.BookingsPage })));
+const ProfilePage = lazy(() => import('./pages/ProfilePage').then((module) => ({ default: module.ProfilePage })));
+const NewPostPage = lazy(() => import('./pages/NewPostPage').then((module) => ({ default: module.NewPostPage })));
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard').then((module) => ({ default: module.AdminDashboard })));
+const LoginPage = lazy(() => import('./pages/LoginPage').then((module) => ({ default: module.LoginPage })));
+const SignupPage = lazy(() => import('./pages/SignupPage').then((module) => ({ default: module.SignupPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })));
+const NotificationsPage = lazy(() => import('./pages/NotificationsPage').then((module) => ({ default: module.NotificationsPage })));
+const StorePage = lazy(() => import('./pages/StorePage').then((module) => ({ default: module.StorePage })));
+const DemoCheckoutPage = lazy(() => import('./pages/DemoCheckoutPage').then((module) => ({ default: module.DemoCheckoutPage })));
 
 export default function App() {
   const { currentUser, userProfile, isAdmin, isAcademyOwner, loading } = useAuth();
@@ -155,49 +156,61 @@ export default function App() {
 
       {/* Main Page View */}
       <main className="app-content relative">
-        {currentPage === 'home' && <HomeFeed onNavigate={navigateTo} />}
-        {currentPage === 'store' && (
-          <StorePage
-            onNavigate={navigateTo}
-            openCartInitially={pageParams.openCart}
-            openOrdersInitially={pageParams.openOrders}
-          />
-        )}
-        {currentPage === 'academies' && (
-          <AcademiesPage onNavigate={navigateTo} initialQuery={globalSearch} />
-        )}
-        {currentPage === 'academy' && (
-          <AcademyDetailPage
-            academyId={pageParams.id ?? 0}
-            autoSubscribe={pageParams.subscribe ?? false}
-            onNavigate={navigateTo}
-          />
-        )}
-        {currentPage === 'bookings' && <BookingsPage onNavigate={navigateTo} />}
-        {currentPage === 'profile' && (
-          <ProfilePage onNavigate={navigateTo} viewUid={pageParams.uid} />
-        )}
-        {currentPage === 'new-post' && <NewPostPage onNavigate={navigateTo} />}
-        {currentPage === 'admin' && <AdminDashboard onNavigate={navigateTo} />}
-        {currentPage === 'login' && <LoginPage onNavigate={navigateTo} />}
-        {currentPage === 'signup' && (
-          <SignupPage
-            onNavigate={navigateTo}
-            initialAccountType={pageParams.accountType}
-          />
-        )}
-        {currentPage === 'settings' && <SettingsPage onNavigate={navigateTo} />}
-        {currentPage === 'notifications' && (
-          <NotificationsPage onNavigate={navigateTo} />
-        )}
-        {currentPage === 'demo-checkout' && (
-          <DemoCheckoutPage
-            onNavigate={navigateTo}
-            academyName={pageParams.academyName || 'أكاديمية'}
-            planName={pageParams.planName || 'اشتراك'}
-            amount={Number(pageParams.amount) || 0}
-          />
-        )}
+        <Suspense
+          fallback={(
+            <div
+              role="status"
+              aria-live="polite"
+              style={{ minHeight: '55vh', display: 'grid', placeItems: 'center', color: 'var(--muted, #8995a2)' }}
+            >
+              جاري تحميل الصفحة...
+            </div>
+          )}
+        >
+          {currentPage === 'home' && <HomeFeed onNavigate={navigateTo} />}
+          {currentPage === 'store' && (
+            <StorePage
+              onNavigate={navigateTo}
+              openCartInitially={pageParams.openCart}
+              openOrdersInitially={pageParams.openOrders}
+            />
+          )}
+          {currentPage === 'academies' && (
+            <AcademiesPage onNavigate={navigateTo} initialQuery={globalSearch} />
+          )}
+          {currentPage === 'academy' && (
+            <AcademyDetailPage
+              academyId={pageParams.id ?? 0}
+              autoSubscribe={pageParams.subscribe ?? false}
+              onNavigate={navigateTo}
+            />
+          )}
+          {currentPage === 'bookings' && <BookingsPage onNavigate={navigateTo} />}
+          {currentPage === 'profile' && (
+            <ProfilePage onNavigate={navigateTo} viewUid={pageParams.uid} />
+          )}
+          {currentPage === 'new-post' && <NewPostPage onNavigate={navigateTo} />}
+          {currentPage === 'admin' && <AdminDashboard onNavigate={navigateTo} />}
+          {currentPage === 'login' && <LoginPage onNavigate={navigateTo} />}
+          {currentPage === 'signup' && (
+            <SignupPage
+              onNavigate={navigateTo}
+              initialAccountType={pageParams.accountType}
+            />
+          )}
+          {currentPage === 'settings' && <SettingsPage onNavigate={navigateTo} />}
+          {currentPage === 'notifications' && (
+            <NotificationsPage onNavigate={navigateTo} />
+          )}
+          {currentPage === 'demo-checkout' && (
+            <DemoCheckoutPage
+              onNavigate={navigateTo}
+              academyName={pageParams.academyName || 'أكاديمية'}
+              planName={pageParams.planName || 'اشتراك'}
+              amount={Number(pageParams.amount) || 0}
+            />
+          )}
+        </Suspense>
       </main>
     </div>
   );

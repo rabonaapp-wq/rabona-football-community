@@ -1,10 +1,10 @@
 import React, { useState, useRef } from 'react';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { Icon } from '../components/Icons';
 import { Avatar } from '../components/Avatar';
 import { PageId } from '../components/Navigation';
-import { db, storage } from '../lib/firebase';
+import { db } from '../lib/firebaseDb';
+import { getFirebaseStorage } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { compressImage } from '../utils/imageCompressor';
 
@@ -132,12 +132,18 @@ export function NewPostPage({ onNavigate }: NewPostPageProps) {
 
     try {
       const mediaUrls: string[] = [];
-      for (const image of images) {
-        const response = await fetch(image.url);
-        const blob = await response.blob();
-        const imageRef = ref(storage, `posts/${authorUid}/${postId}/${image.id}.webp`);
-        await uploadBytes(imageRef, blob, { contentType: blob.type || 'image/webp' });
-        mediaUrls.push(await getDownloadURL(imageRef));
+      if (images.length > 0) {
+        const [{ getDownloadURL, ref, uploadBytes }, storage] = await Promise.all([
+          import('firebase/storage'),
+          getFirebaseStorage(),
+        ]);
+        for (const image of images) {
+          const response = await fetch(image.url);
+          const blob = await response.blob();
+          const imageRef = ref(storage, `posts/${authorUid}/${postId}/${image.id}.webp`);
+          await uploadBytes(imageRef, blob, { contentType: blob.type || 'image/webp' });
+          mediaUrls.push(await getDownloadURL(imageRef));
+        }
       }
 
       await setDoc(doc(db, 'posts', postId), {
@@ -163,7 +169,10 @@ export function NewPostPage({ onNavigate }: NewPostPageProps) {
         isLiked: false,
       };
       const existing = JSON.parse(localStorage.getItem('rabona_posts') || '[]');
-      localStorage.setItem('rabona_posts', JSON.stringify([localPost, ...existing]));
+      localStorage.setItem('rabona_posts', JSON.stringify([
+        localPost,
+        ...(Array.isArray(existing) ? existing : []),
+      ].slice(0, 20)));
       window.dispatchEvent(new Event('rabona_posts_changed'));
     } catch (err) {
       console.error('Unable to publish post:', err);

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Icon } from './Icons';
 import { Avatar } from './Avatar';
 import { getUnreadCount } from '../utils/notifications';
@@ -32,9 +32,11 @@ export function Navigation({
   searchQuery = '',
   onSearchChange,
 }: NavigationProps) {
-  const { currentUser: authUser, userProfile, isAdmin, isAcademyOwner } = useAuth();
+  const { currentUser: authUser, userProfile, isAdmin, isAcademyOwner, signOut } = useAuth();
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [cartCount, setCartCount] = useState<number>(0);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const updateCount = () => {
@@ -44,6 +46,24 @@ export function Navigation({
     window.addEventListener('rabona_notif_changed', updateCount);
     return () => window.removeEventListener('rabona_notif_changed', updateCount);
   }, []);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (!profileMenuRef.current?.contains(event.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setProfileMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [profileMenuOpen]);
 
   useEffect(() => {
     const updateCart = () => {
@@ -80,9 +100,10 @@ export function Navigation({
           >
             <img
               src="/images/logo.png"
-              alt="Rabona"
+              alt=""
               style={{ width: 44, height: 44, objectFit: 'contain' }}
             />
+            <span className="brand-word">RABONA</span>
           </button>
 
           <nav className="dnav">
@@ -197,41 +218,55 @@ export function Navigation({
             )}
           </button>
 
-          <button
-            type="button"
-            className="ib top-settings"
-            aria-label="الإعدادات"
-            style={currentPage === 'settings' ? { color: 'var(--green)' } : {}}
-            onClick={() => onNavigate('settings')}
-          >
-            <Icon name="gear" />
-          </button>
-
-          <button
-            type="button"
-            className="ib top-profile"
-            aria-label="حسابي"
-            onClick={() => onNavigate('profile')}
-            style={{
-              padding: 0,
-              overflow: 'hidden',
-              borderRadius: '50%',
-              width: 36,
-              height: 36,
-              border: currentPage === 'profile' ? '2px solid var(--green)' : '1px solid var(--line)',
-              display: 'grid',
-              placeItems: 'center',
-              cursor: 'pointer',
-            }}
-            title="حسابي"
-          >
-            <Avatar
-              name={userProfile?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'حسابي'}
-              seed={1}
-              size={36}
-              img={userProfile?.photoURL || authUser?.photoURL || ''}
-            />
-          </button>
+          <div className="profile-menu-wrap" ref={profileMenuRef}>
+            <button
+              type="button"
+              className="ib top-profile"
+              aria-label="قائمة الحساب"
+              aria-haspopup="menu"
+              aria-expanded={profileMenuOpen}
+              onClick={() => setProfileMenuOpen((open) => !open)}
+              style={{
+                padding: 0,
+                overflow: 'hidden',
+                borderRadius: '50%',
+                width: 40,
+                height: 40,
+                border: currentPage === 'profile' ? '2px solid var(--green)' : '1px solid var(--line)',
+                display: 'grid',
+                placeItems: 'center',
+                cursor: 'pointer',
+              }}
+              title="قائمة الحساب"
+            >
+              <Avatar
+                name={userProfile?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'حسابي'}
+                seed={1}
+                size={38}
+                img={userProfile?.photoURL || authUser?.photoURL || ''}
+              />
+            </button>
+            {profileMenuOpen && (
+              <div className="profile-menu" role="menu" aria-label="قائمة الحساب">
+                <div className="profile-menu-user">
+                  <strong>{userProfile?.displayName || authUser?.displayName || 'حسابي'}</strong>
+                  <small>{isAdmin ? 'إدارة رابونا' : userProfile?.role === 'academy' ? 'أكاديمية' : userProfile?.role === 'coach' ? 'مدرب' : 'لاعب'}</small>
+                </div>
+                <button type="button" role="menuitem" onClick={() => { setProfileMenuOpen(false); onNavigate('profile'); }}>
+                  <Icon name="user" />
+                  الملف الشخصي
+                </button>
+                <button type="button" role="menuitem" onClick={() => { setProfileMenuOpen(false); onNavigate('settings'); }}>
+                  <Icon name="gear" />
+                  الإعدادات
+                </button>
+                <button type="button" role="menuitem" onClick={() => { setProfileMenuOpen(false); void signOut(); }}>
+                  <Icon name="out" />
+                  تسجيل الخروج
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -279,14 +314,6 @@ export function Navigation({
           >
             <Icon name="user" />
             حسابي
-          </button>
-          <button
-            type="button"
-            className={currentPage === 'settings' ? 'on' : ''}
-            onClick={() => onNavigate('settings')}
-          >
-            <Icon name="gear" />
-            الإعدادات
           </button>
         </div>
       </nav>
