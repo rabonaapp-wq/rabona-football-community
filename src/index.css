@@ -9376,3 +9376,9 @@ video.profile-post-media {
   }
 }
 
+.wrap-feed .post,
+.grid-academies > .card,
+.profile-post {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 420px;
+}

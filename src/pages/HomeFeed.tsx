@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useMemo, useRef, useState, useEffect } from 'react';
 import {
   collection,
   query,
@@ -9,17 +9,16 @@ import {
   or,
   deleteDoc,
   doc,
+  getDoc,
   runTransaction,
   setDoc,
   updateDoc,
   serverTimestamp,
-  Timestamp,
 } from 'firebase/firestore';
 import { Icon } from '../components/Icons';
 import { Avatar } from '../components/Avatar';
 import { PageId } from '../components/Navigation';
 import { db } from '../lib/firebaseDb';
-import { getFirebaseFunctions, getFirebaseStorage } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import { compressImage } from '../utils/imageCompressor';
@@ -80,13 +79,6 @@ interface StoryItem {
   expiresAt?: number;
 }
 
-function callCloudFunction(name: string, data: Record<string, unknown> = {}) {
-  return Promise.all([
-    getFirebaseFunctions(),
-    import('firebase/functions'),
-  ]).then(([functions, { httpsCallable }]) => httpsCallable(functions, name)(data));
-}
-
 type FeedFilter = 'for-you' | 'following' | 'players' | 'academies' | 'saved';
 
 export function HomeFeed({ onNavigate }: HomeFeedProps) {
@@ -95,16 +87,24 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
   const [ownStory, setOwnStory] = useState<OwnStory | null>(null);
   const [stories, setStories] = useState<StoryItem[]>([]);
   const [activeStory, setActiveStory] = useState<StoryItem | null>(null);
-  const [activeStoryMediaUrl, setActiveStoryMediaUrl] = useState('');
   const [storyDraft, setStoryDraft] = useState<string | null>(null);
-  const [storyDraftFile, setStoryDraftFile] = useState<File | null>(null);
-  const [storyDraftType, setStoryDraftType] = useState<'photo' | 'video' | 'text'>('photo');
+  const [showTextStoryModal, setShowTextStoryModal] = useState(false);
+  const [textStoryInput, setTextStoryInput] = useState('');
   const [isPublishingStory, setIsPublishingStory] = useState(false);
+  const [storyLikedMap, setStoryLikedMap] = useState<Record<string, boolean>>({});
+
+  const [seenStoryIds, setSeenStoryIds] = useState<Set<string>>(() => new Set());
+
+  const toCacheablePost = (post: PostItem): PostItem => ({
+    ...post,
+    media: post.media && post.media.startsWith('data:') && post.media.length > 60000 ? '' : post.media,
+    mediaUrls: undefined,
+  });
 
   const [posts, setPosts] = useState<PostItem[]>(() => {
     try {
       const s = JSON.parse(localStorage.getItem('rabona_posts') || '[]');
-      if (Array.isArray(s)) return s.slice(0, 20);
+      if (Array.isArray(s)) return s.slice(0, 15);
     } catch {}
     return [];
   });
@@ -194,7 +194,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
         collection(db, 'posts'),
         or(where('audience', '==', 'all'), where('authorUid', '==', authUser.uid)),
         orderBy('createdAt', 'desc'),
-        limit(50)
+        limit(25)
       );
       const unsubscribe = onSnapshot(
         q,
@@ -275,8 +275,9 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
   const toggleLike = async (postId: string | number, forceTrue = false) => {
     const currentPost = posts.find((post) => post.id === postId);
     if (!currentPost) return;
+    if (forceTrue && currentPost.isLiked) return;
 
-    const nextLiked = forceTrue ? !currentPost.isLiked : !currentPost.isLiked;
+    const nextLiked = forceTrue ? true : !currentPost.isLiked;
     const diff = nextLiked ? 1 : -1;
     const storageKey = likeStorageKey(postId);
 
@@ -315,15 +316,17 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
 
           transaction.update(postRef, {
             likesCount: Math.max(0, (postSnapshot.data().likesCount || 0) + diff),
+            updatedAt: serverTimestamp(),
           });
           if (nextLiked) {
-            transaction.set(likeRef, { userId: authUser.uid, createdAt: serverTimestamp() });
+            transaction.set(likeRef, { uid: authUser.uid, createdAt: serverTimestamp() });
           } else {
             transaction.delete(likeRef);
           }
         });
       } catch (error) {
-        localStorage.setItem(storageKey, currentPost.isLiked ? '1' : '');
+        if (currentPost.isLiked) localStorage.setItem(storageKey, '1');
+        else localStorage.removeItem(storageKey);
         setPosts((prev) =>
           prev.map((p) =>
             p.id === postId
@@ -473,6 +476,8 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
       text: repostText,
       media: p.media || '',
       mediaUrls: p.mediaUrls || (p.media ? [p.media] : []),
+      audience: 'all',
+      allowComments: true,
       likesCount: 0,
       commentsCount: 0,
       createdAt: serverTimestamp(),
@@ -495,11 +500,13 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
         com: 0,
         isLiked: false,
       };
-      const existing = JSON.parse(localStorage.getItem('rabona_posts') || '[]');
-      localStorage.setItem('rabona_posts', JSON.stringify([
-        localPost,
-        ...(Array.isArray(existing) ? existing : []),
-      ].slice(0, 20)));
+      try {
+        const existing = JSON.parse(localStorage.getItem('rabona_posts') || '[]');
+        localStorage.setItem('rabona_posts', JSON.stringify([
+          toCacheablePost(localPost),
+          ...(Array.isArray(existing) ? existing : []),
+        ].slice(0, 10)));
+      } catch {}
       window.dispatchEvent(new Event('rabona_posts_changed'));
 
       setSharePost(null);
@@ -547,24 +554,27 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     userProfile?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'حسابي';
   const activePhoto = userProfile?.photoURL || authUser?.photoURL || '';
   const storyStorageKey = `rabona_story_${authUser?.uid || userProfile?.uid || 'guest'}`;
-  const visiblePosts = posts.filter((post) => {
+  const savedPostSet = useMemo(() => new Set(savedPostIds), [savedPostIds]);
+  const visiblePosts = useMemo(() => posts.filter((post) => {
     if (feedFilter === 'following') return Boolean(post.authorUid && followedIds.has(post.authorUid));
     if (feedFilter === 'players') return post.t === 'player' || post.t === 'coach';
     if (feedFilter === 'academies') return post.t === 'academy';
-    if (feedFilter === 'saved') return savedPostIds.includes(post.id);
+    if (feedFilter === 'saved') return savedPostSet.has(post.id);
     return true;
-  });
-  const trendingPosts = [...visiblePosts]
+  }), [posts, feedFilter, followedIds, savedPostSet]);
+  const trendingPosts = useMemo(() => [...visiblePosts]
     .filter((post) => post.likes + post.com > 0)
     .sort((a, b) => b.likes + b.com - (a.likes + a.com))
-    .slice(0, 3);
-  const playerAuthors = new Map<string, PostItem>();
-  posts.forEach((post) => {
-    if (post.t === 'player' && post.authorUid && post.authorUid !== authUser?.uid && !playerAuthors.has(post.authorUid)) {
-      playerAuthors.set(post.authorUid, post);
-    }
-  });
-  const communityPlayers = Array.from(playerAuthors.values()).slice(0, 3);
+    .slice(0, 3), [visiblePosts]);
+  const communityPlayers = useMemo(() => {
+    const playerAuthors = new Map<string, PostItem>();
+    posts.forEach((post) => {
+      if (post.t === 'player' && post.authorUid && post.authorUid !== authUser?.uid && !playerAuthors.has(post.authorUid)) {
+        playerAuthors.set(post.authorUid, post);
+      }
+    });
+    return Array.from(playerAuthors.values()).slice(0, 3);
+  }, [posts, authUser?.uid]);
   const activeRoleLabel = userProfile?.role === 'academy'
     ? 'أكاديمية'
     : userProfile?.role === 'coach'
@@ -600,90 +610,75 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
       return;
     }
 
-    let cancelled = false;
-    const objectUrls: string[] = [];
-    const loadFeed = async () => {
-      try {
-        const response = await callCloudFunction('getStoryFeed');
-        const remoteStories = (response.data as any[]) || [];
-        const idToken = await authUser.getIdToken();
-        const withMedia = await Promise.all(remoteStories.map(async (story) => {
-          try {
-            let image = '';
-            if (story.contentType !== 'text' && story.thumbnailUrl) {
-              const previewUrl = story.thumbnailUrl;
-              if (previewUrl) {
-                const preview = await fetch(previewUrl, {
-                  headers: { Authorization: `Bearer ${idToken}` },
-                });
-                if (!preview.ok) throw new Error(`Story media request failed (${preview.status}).`);
-                image = URL.createObjectURL(await preview.blob());
-                if (cancelled) {
-                  URL.revokeObjectURL(image);
-                  return null;
-                }
-                objectUrls.push(image);
-              }
-            }
+    const storiesQuery = query(
+      collection(db, 'stories'),
+      where('visibility', '==', 'public'),
+      limit(25)
+    );
+    const unsubscribe = onSnapshot(
+      storiesQuery,
+      (snapshot) => {
+        const now = Date.now();
+        const remoteStories: StoryItem[] = snapshot.docs
+          .map((storyDoc) => {
+            const data = storyDoc.data();
             return {
-              id: story.storyId,
-              storyId: story.storyId,
-              authorUid: story.ownerId,
-              authorName: story.ownerName || 'لاعب',
-              authorPhoto: story.ownerPhoto || '',
-              image,
-              mediaUrl: story.contentType === 'video' ? story.mediaUrl : undefined,
-              textContent: story.textContent || '',
-              contentType: story.contentType,
-              createdAt: story.createdAtMs || undefined,
-              expiresAt: story.expiresAtMs || undefined,
-            } as StoryItem;
-          } catch (error) {
-            console.error(`Unable to load Story ${story.storyId}:`, error);
-            return null;
+              id: storyDoc.id,
+              storyId: data.storyId || storyDoc.id,
+              authorUid: data.authorUid || storyDoc.id,
+              authorName: data.authorName || 'لاعب',
+              authorPhoto: data.authorPhoto || '',
+              image: data.image || '',
+              textContent: data.textContent || '',
+              contentType: (data.contentType === 'text' ? 'text' : 'photo') as 'photo' | 'text',
+              createdAt: data.createdAt?.toDate?.()?.getTime() || 0,
+              expiresAt: typeof data.expiresAtMs === 'number' ? data.expiresAtMs : undefined,
+            };
+          })
+          .filter((story) =>
+            (story.contentType === 'text' ? Boolean(story.textContent) : Boolean(story.image)) &&
+            (!story.expiresAt || story.expiresAt > now)
+          )
+          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+        setStories(remoteStories);
+        const prefix = `rabona_story_seen_${authUser.uid}_`;
+        const seen = new Set<string>();
+        remoteStories.forEach((story) => {
+          if (localStorage.getItem(`${prefix}${story.id}`) === '1') {
+            seen.add(story.id);
           }
-        }));
-        if (!cancelled) setStories(withMedia.filter((story): story is StoryItem => story !== null));
-      } catch (error) {
+        });
+        setSeenStoryIds(seen);
+      },
+      (error) => {
         handleFirestoreError(error, OperationType.LIST, 'stories');
       }
-    };
+    );
 
-    void loadFeed();
-    return () => {
-      cancelled = true;
-      objectUrls.forEach((url) => URL.revokeObjectURL(url));
-    };
+    return () => unsubscribe();
   }, [authUser]);
 
   useEffect(() => {
-    let cancelled = false;
-    let objectUrl = '';
-    setActiveStoryMediaUrl('');
-    if (!activeStory?.mediaUrl || activeStory.contentType !== 'video' || !authUser) {
-      return () => { cancelled = true; };
-    }
+    const storyId = activeStory?.storyId;
+    const uid = authUser?.uid;
+    if (!storyId || !uid || activeStory?.authorUid === uid) return;
 
-    const loadVideo = async () => {
-      try {
-        const idToken = await authUser.getIdToken();
-        const response = await fetch(activeStory.mediaUrl!, {
-          headers: { Authorization: `Bearer ${idToken}` },
-        });
-        if (!response.ok) throw new Error(`Story video request failed (${response.status}).`);
-        objectUrl = URL.createObjectURL(await response.blob());
-        if (cancelled) URL.revokeObjectURL(objectUrl);
-        else setActiveStoryMediaUrl(objectUrl);
-      } catch (error) {
-        console.error(`Unable to load Story video ${activeStory.storyId}:`, error);
-      }
-    };
-    void loadVideo();
+    let cancelled = false;
+    void getDoc(doc(db, 'stories', storyId, 'likes', uid))
+      .then((likeSnapshot) => {
+        if (!cancelled) {
+          setStoryLikedMap((prev) => ({ ...prev, [storyId]: likeSnapshot.exists() }));
+        }
+      })
+      .catch((error) => {
+        console.error(`Unable to check Story like ${storyId}:`, error);
+      });
+
     return () => {
       cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [activeStory?.storyId, activeStory?.mediaUrl, activeStory?.contentType, authUser]);
+  }, [activeStory?.storyId, activeStory?.authorUid, authUser?.uid]);
 
   const handleStoryUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -691,88 +686,176 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
     if (!file) return;
 
     try {
-      setStoryDraftFile(file);
-      if (file.type.startsWith('image/')) {
-        setStoryDraftType('photo');
-        const image = await compressImage(file, 720, 1280, 0.8);
-        setStoryDraft(image);
-      } else if (file.type.startsWith('video/')) {
-        setStoryDraftType('video');
-        setStoryDraft(URL.createObjectURL(file));
-      } else {
-        setStoryDraftFile(null);
+      if (!file.type.startsWith('image/')) {
+        setShareToast('يرجى اختيار صورة للستوري.');
+        return;
       }
+      let image = await compressImage(file, 720, 1280, 0.72);
+      if (image.length > 700000) {
+        image = await compressImage(file, 540, 960, 0.6);
+      }
+      if (image.length > 850000) {
+        setShareToast('حجم الصورة كبير جداً، يرجى اختيار صورة أصغر.');
+        return;
+      }
+      setStoryDraft(image);
     } catch (error) {
       console.error('Unable to upload story:', error);
+      setShareToast('تعذر تجهيز الصورة، حاول مرة أخرى.');
     }
   };
 
   const publishStory = async () => {
-    if (!storyDraft || !storyDraftFile || isPublishingStory) return;
+    if (!storyDraft || isPublishingStory) return;
     const uid = authUser?.uid || userProfile?.uid;
     if (!uid) {
-      console.error('Unable to publish story: user is not signed in.');
+      setShareToast('يجب تسجيل الدخول لنشر الستوري.');
       return;
     }
 
     setIsPublishingStory(true);
     try {
-      const uploadResponse = await callCloudFunction('createStoryUpload', {
-        contentType: storyDraftFile.type,
-        fileSize: storyDraftFile.size,
-      });
-      const { storyId, mediaPath } = uploadResponse.data as { storyId: string; mediaPath: string };
-      const [{ ref, uploadBytes }, storage] = await Promise.all([
-        import('firebase/storage'),
-        getFirebaseStorage(),
-      ]);
-      await uploadBytes(ref(storage, mediaPath), storyDraftFile, {
-        contentType: storyDraftFile.type,
-      });
-      await callCloudFunction('publishStory', { storyId, mentions: [], links: [] });
       const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+      const safeAuthorPhoto = activePhoto.length <= 200000 ? activePhoto : '';
+      const safeAuthorName = activeDisplayName.trim().slice(0, 100) || 'لاعب';
+      await setDoc(doc(db, 'stories', uid), {
+        id: uid,
+        storyId: uid,
+        authorUid: uid,
+        authorName: safeAuthorName,
+        authorPhoto: safeAuthorPhoto,
+        contentType: 'photo',
+        image: storyDraft,
+        visibility: 'public',
+        likesCount: 0,
+        viewsCount: 0,
+        expiresAtMs: expiresAt,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       const nextStory = { image: storyDraft, seen: false, expiresAt };
       localStorage.setItem(storyStorageKey, JSON.stringify(nextStory));
       setOwnStory(nextStory);
       setStoryDraft(null);
-      setStoryDraftFile(null);
+      setShareToast('تم نشر قصتك بنجاح!');
     } catch (error) {
       console.error('Unable to publish story:', error);
+      setShareToast('تعذر نشر الستوري. حاول مرة أخرى.');
     } finally {
       setIsPublishingStory(false);
     }
   };
 
-  const publishTextStory = async () => {
-    const text = window.prompt('اكتب نص الستوري');
-    if (!text?.trim()) return;
+  const publishTextStory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = textStoryInput.trim();
+    const uid = authUser?.uid || userProfile?.uid;
+    if (!text || !uid || isPublishingStory) return;
+
     try {
       setIsPublishingStory(true);
-      const uploadResponse = await callCloudFunction('createStoryUpload', {
-        contentType: 'text/plain',
-        textContent: text.trim(),
+      const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+      const safeAuthorPhoto = activePhoto.length <= 200000 ? activePhoto : '';
+      const safeAuthorName = activeDisplayName.trim().slice(0, 100) || 'لاعب';
+      await setDoc(doc(db, 'stories', uid), {
+        id: uid,
+        storyId: uid,
+        authorUid: uid,
+        authorName: safeAuthorName,
+        authorPhoto: safeAuthorPhoto,
+        contentType: 'text',
+        textContent: text.slice(0, 2000),
+        visibility: 'public',
+        likesCount: 0,
+        viewsCount: 0,
+        expiresAtMs: expiresAt,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
-      const { storyId } = uploadResponse.data as { storyId: string };
-      await callCloudFunction('publishStory', { storyId, mentions: [], links: [] });
+      setTextStoryInput('');
+      setShowTextStoryModal(false);
+      setShareToast('تم نشر القصة النصية بنجاح!');
     } catch (error) {
       console.error('Unable to publish text story:', error);
+      setShareToast('تعذر نشر القصة النصية.');
     } finally {
       setIsPublishingStory(false);
     }
   };
 
   const markStorySeen = (story: StoryItem) => {
+    const seenKey = `rabona_story_seen_${authUser?.uid || 'guest'}_${story.id}`;
     if (story.authorUid === authUser?.uid) {
-      const seenStory = { image: story.image, seen: true };
+      const seenStory = {
+        image: story.image,
+        seen: true,
+        expiresAt: story.expiresAt || Date.now() + 24 * 60 * 60 * 1000,
+      };
       localStorage.setItem(storyStorageKey, JSON.stringify(seenStory));
       setOwnStory(seenStory);
       return;
     }
 
-    localStorage.setItem(`rabona_story_seen_${authUser?.uid || 'guest'}_${story.id}`, '1');
-    void callCloudFunction('recordStoryView', { storyId: story.storyId }).catch((error) => {
+    const alreadySeen = seenStoryIds.has(story.id) || localStorage.getItem(seenKey) === '1';
+    localStorage.setItem(seenKey, '1');
+    setSeenStoryIds((prev) => {
+      if (prev.has(story.id)) return prev;
+      const next = new Set(prev);
+      next.add(story.id);
+      return next;
+    });
+    if (alreadySeen || !authUser?.uid) return;
+
+    const storyRef = doc(db, 'stories', story.storyId);
+    const viewRef = doc(db, 'stories', story.storyId, 'views', authUser.uid);
+    void runTransaction(db, async (transaction) => {
+      const [storySnapshot, viewSnapshot] = await Promise.all([
+        transaction.get(storyRef),
+        transaction.get(viewRef),
+      ]);
+      if (!storySnapshot.exists() || viewSnapshot.exists()) return;
+      transaction.set(viewRef, { uid: authUser.uid, createdAt: serverTimestamp() });
+      transaction.update(storyRef, {
+        viewsCount: (storySnapshot.data().viewsCount || 0) + 1,
+        updatedAt: serverTimestamp(),
+      });
+    }).catch((error) => {
       console.error(`Unable to record Story view ${story.storyId}:`, error);
     });
+  };
+
+  const handleToggleStoryLike = async (story: StoryItem) => {
+    if (!authUser?.uid) return;
+    const isCurrentlyLiked = Boolean(storyLikedMap[story.storyId]);
+    const nextLiked = !isCurrentlyLiked;
+    setStoryLikedMap((prev) => ({ ...prev, [story.storyId]: nextLiked }));
+
+    const storyRef = doc(db, 'stories', story.storyId);
+    const likeRef = doc(db, 'stories', story.storyId, 'likes', authUser.uid);
+    try {
+      await runTransaction(db, async (transaction) => {
+        const [storySnapshot, likeSnapshot] = await Promise.all([
+          transaction.get(storyRef),
+          transaction.get(likeRef),
+        ]);
+        if (!storySnapshot.exists()) return;
+        const alreadyLiked = likeSnapshot.exists();
+        if (alreadyLiked === nextLiked) return;
+
+        transaction.update(storyRef, {
+          likesCount: Math.max(0, (storySnapshot.data().likesCount || 0) + (nextLiked ? 1 : -1)),
+          updatedAt: serverTimestamp(),
+        });
+        if (nextLiked) {
+          transaction.set(likeRef, { uid: authUser.uid, createdAt: serverTimestamp() });
+        } else {
+          transaction.delete(likeRef);
+        }
+      });
+    } catch (error) {
+      setStoryLikedMap((prev) => ({ ...prev, [story.storyId]: isCurrentlyLiked }));
+      console.error(`Unable to update Story like ${story.storyId}:`, error);
+    }
   };
 
   const handleStoryClick = (story?: StoryItem) => {
@@ -932,7 +1015,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
               >
                 <div className="story-tile-photo">
                   {(ownStoryCard?.image || activePhoto) && (
-                    <img src={ownStoryCard?.image || activePhoto} alt="" />
+                    <img src={ownStoryCard?.image || activePhoto} alt="" loading="lazy" decoding="async" />
                   )}
                   <Avatar name={activeDisplayName} seed={1} size={38} img={activePhoto} />
                 </div>
@@ -950,7 +1033,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                 type="button"
                 className="story-tile-text"
                 aria-label="إضافة قصة نصية"
-                onClick={() => void publishTextStory()}
+                onClick={() => setShowTextStoryModal(true)}
               >
                 Aa
               </button>
@@ -959,9 +1042,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
             {storyCards
               .filter((story) => story.id !== ownStoryCard?.id)
               .map((story) => {
-                const seen = localStorage.getItem(
-                  `rabona_story_seen_${authUser?.uid || 'guest'}_${story.id}`
-                ) === '1';
+                const seen = seenStoryIds.has(story.id);
                 return (
                   <button
                     type="button"
@@ -983,7 +1064,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                 );
               })}
 
-            <input ref={storyUploadRef} type="file" accept="image/*,video/*" onChange={handleStoryUpload} hidden />
+            <input ref={storyUploadRef} type="file" accept="image/*" onChange={handleStoryUpload} hidden />
           </div>
         </section>
 
@@ -1038,23 +1119,89 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                 <button
                   type="button"
                   className="story-publish"
-                  onClick={() => {
-                    void callCloudFunction('toggleStoryLike', { storyId: activeStory.storyId }).catch((error) => {
-                      console.error(`Unable to update Story like ${activeStory.storyId}:`, error);
-                    });
-                  }}
+                  onClick={() => void handleToggleStoryLike(activeStory)}
                   aria-label="تبديل إعجاب الستوري"
+                  style={storyLikedMap[activeStory.storyId] ? { background: 'var(--white)', color: '#04170B' } : undefined}
                 >
-                  إعجاب
+                  {storyLikedMap[activeStory.storyId] ? 'أعجبني' : 'إعجاب'}
                 </button>
               )}
-              {activeStory.contentType === 'video' ? (
-                <video src={activeStoryMediaUrl || undefined} poster={activeStory.image} className="story-viewer-image" controls autoPlay muted />
-              ) : activeStory.contentType === 'text' ? (
-                <div className="story-viewer-image">{activeStory.textContent}</div>
+              {activeStory.contentType === 'text' ? (
+                <div
+                  className="story-viewer-image"
+                  style={{
+                    display: 'grid',
+                    placeItems: 'center',
+                    padding: '32px',
+                    textAlign: 'center',
+                    fontSize: '22px',
+                    fontWeight: 700,
+                    lineHeight: 1.7,
+                    background: 'radial-gradient(circle at 50% 25%, #164b32, #050806 70%)',
+                  }}
+                >
+                  {activeStory.textContent}
+                </div>
               ) : (
                 <img src={activeStory.image} alt={`ستوري ${activeStory.authorName}`} className="story-viewer-image" />
               )}
+            </div>
+          </div>
+        )}
+
+        {showTextStoryModal && (
+          <div
+            className="modal open"
+            role="dialog"
+            aria-modal="true"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) setShowTextStoryModal(false);
+            }}
+          >
+            <div className="sheet">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <h3 className="h">إضافة قصة نصية</h3>
+                <button type="button" className="ib" onClick={() => setShowTextStoryModal(false)} aria-label="إغلاق">
+                  <Icon name="x" />
+                </button>
+              </div>
+              <form onSubmit={publishTextStory} style={{ display: 'grid', gap: 12 }}>
+                <textarea
+                  value={textStoryInput}
+                  onChange={(event) => setTextStoryInput(event.target.value)}
+                  placeholder="اكتب نص الستوري..."
+                  maxLength={500}
+                  rows={4}
+                  autoFocus
+                  style={{
+                    width: '100%',
+                    padding: '12px',
+                    borderRadius: '12px',
+                    background: 'var(--surface2)',
+                    border: '1px solid var(--line)',
+                    color: 'var(--white)',
+                    resize: 'vertical',
+                  }}
+                />
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    onClick={() => setShowTextStoryModal(false)}
+                    style={{ flex: 1 }}
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn"
+                    disabled={isPublishingStory || !textStoryInput.trim()}
+                    style={{ flex: 1 }}
+                  >
+                    {isPublishingStory ? 'جاري النشر...' : 'نشر القصة'}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         )}
@@ -1206,7 +1353,7 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
                         onClick={() => handleSavePost(p.id)}
                         style={{ display: 'block', width: '100%', padding: '10px', textAlign: 'right', color: 'var(--white)' }}
                       >
-                        {savedPostIds.includes(p.id) ? 'إزالة من المحفوظات' : 'حفظ'}
+                        {savedPostSet.has(p.id) ? 'إزالة من المحفوظات' : 'حفظ'}
                       </button>
                     </div>
                   )}

@@ -2,25 +2,68 @@ import { lazy, Suspense, useState, useEffect } from 'react';
 import { Navigation, PageId } from './components/Navigation';
 import { useAuth } from './context/AuthContext';
 
-const HomeFeed = lazy(() => import('./pages/HomeFeed').then((module) => ({ default: module.HomeFeed })));
-const AcademiesPage = lazy(() => import('./pages/AcademiesPage').then((module) => ({ default: module.AcademiesPage })));
-const AcademyDetailPage = lazy(() => import('./pages/AcademyDetailPage').then((module) => ({ default: module.AcademyDetailPage })));
-const BookingsPage = lazy(() => import('./pages/BookingsPage').then((module) => ({ default: module.BookingsPage })));
-const ProfilePage = lazy(() => import('./pages/ProfilePage').then((module) => ({ default: module.ProfilePage })));
-const NewPostPage = lazy(() => import('./pages/NewPostPage').then((module) => ({ default: module.NewPostPage })));
-const AdminDashboard = lazy(() => import('./pages/AdminDashboard').then((module) => ({ default: module.AdminDashboard })));
-const LoginPage = lazy(() => import('./pages/LoginPage').then((module) => ({ default: module.LoginPage })));
-const SignupPage = lazy(() => import('./pages/SignupPage').then((module) => ({ default: module.SignupPage })));
-const SettingsPage = lazy(() => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })));
-const NotificationsPage = lazy(() => import('./pages/NotificationsPage').then((module) => ({ default: module.NotificationsPage })));
-const StorePage = lazy(() => import('./pages/StorePage').then((module) => ({ default: module.StorePage })));
-const DemoCheckoutPage = lazy(() => import('./pages/DemoCheckoutPage').then((module) => ({ default: module.DemoCheckoutPage })));
+const loadHomeFeed = () => import('./pages/HomeFeed').then((module) => ({ default: module.HomeFeed }));
+const loadAcademiesPage = () => import('./pages/AcademiesPage').then((module) => ({ default: module.AcademiesPage }));
+const loadAcademyDetailPage = () => import('./pages/AcademyDetailPage').then((module) => ({ default: module.AcademyDetailPage }));
+const loadBookingsPage = () => import('./pages/BookingsPage').then((module) => ({ default: module.BookingsPage }));
+const loadProfilePage = () => import('./pages/ProfilePage').then((module) => ({ default: module.ProfilePage }));
+const loadNewPostPage = () => import('./pages/NewPostPage').then((module) => ({ default: module.NewPostPage }));
+const loadAdminDashboard = () => import('./pages/AdminDashboard').then((module) => ({ default: module.AdminDashboard }));
+const loadLoginPage = () => import('./pages/LoginPage').then((module) => ({ default: module.LoginPage }));
+const loadSignupPage = () => import('./pages/SignupPage').then((module) => ({ default: module.SignupPage }));
+const loadSettingsPage = () => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage }));
+const loadNotificationsPage = () => import('./pages/NotificationsPage').then((module) => ({ default: module.NotificationsPage }));
+const loadStorePage = () => import('./pages/StorePage').then((module) => ({ default: module.StorePage }));
+const loadDemoCheckoutPage = () => import('./pages/DemoCheckoutPage').then((module) => ({ default: module.DemoCheckoutPage }));
+
+const HomeFeed = lazy(loadHomeFeed);
+const AcademiesPage = lazy(loadAcademiesPage);
+const AcademyDetailPage = lazy(loadAcademyDetailPage);
+const BookingsPage = lazy(loadBookingsPage);
+const ProfilePage = lazy(loadProfilePage);
+const NewPostPage = lazy(loadNewPostPage);
+const AdminDashboard = lazy(loadAdminDashboard);
+const LoginPage = lazy(loadLoginPage);
+const SignupPage = lazy(loadSignupPage);
+const SettingsPage = lazy(loadSettingsPage);
+const NotificationsPage = lazy(loadNotificationsPage);
+const StorePage = lazy(loadStorePage);
+const DemoCheckoutPage = lazy(loadDemoCheckoutPage);
+
+// Start fetching the most likely landing bundles immediately in parallel with auth
+void loadLoginPage();
+if (localStorage.getItem('rabona_user')) {
+  void loadHomeFeed();
+}
 
 export default function App() {
   const { currentUser, userProfile, isAdmin, isAcademyOwner, loading } = useAuth();
   const [currentPage, setCurrentPage] = useState<PageId>('login');
   const [pageParams, setPageParams] = useState<Record<string, any>>({});
   const [globalSearch, setGlobalSearch] = useState('');
+
+  // Idle-prefetch primary navigation tabs once signed in so tab switches feel instant
+  useEffect(() => {
+    if (!currentUser || !userProfile?.isRegistered) return;
+    const prefetchMainTabs = () => {
+      void loadHomeFeed();
+      void loadAcademiesPage();
+      void loadBookingsPage();
+      void loadProfilePage();
+      void loadStorePage();
+      void loadNewPostPage();
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (w.requestIdleCallback) {
+      const idleId = w.requestIdleCallback(prefetchMainTabs, { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(idleId);
+    }
+    const timerId = window.setTimeout(prefetchMainTabs, 400);
+    return () => window.clearTimeout(timerId);
+  }, [currentUser, userProfile?.isRegistered]);
 
   // Handle URL hash or params
   useEffect(() => {

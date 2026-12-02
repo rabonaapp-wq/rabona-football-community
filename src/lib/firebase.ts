@@ -7,8 +7,8 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
 export async function getFirebaseDb() {
-  const { getFirestore } = await import('firebase/firestore/lite');
-  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  const { db } = await import('./firebaseDb');
+  return db;
 }
 
 export async function getFirebaseStorage() {

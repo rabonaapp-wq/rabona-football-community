@@ -77,7 +77,18 @@ export function AcademiesPage({ onNavigate, initialQuery = '' }: AcademiesPagePr
           };
         });
         setAcademies(firestoreAcademies);
-        localStorage.setItem('rabona_academies', JSON.stringify(firestoreAcademies));
+        try {
+          localStorage.setItem('rabona_academies', JSON.stringify(firestoreAcademies));
+        } catch {
+          try {
+            localStorage.setItem('rabona_academies', JSON.stringify(
+              firestoreAcademies.map((a) => ({
+                ...a,
+                cover: a.cover && a.cover.startsWith('data:') && a.cover.length > 40000 ? '' : a.cover,
+              }))
+            ));
+          } catch {}
+        }
       },
       (error) => handleFirestoreError(error, OperationType.LIST, 'academies')
     );
@@ -194,7 +205,7 @@ export function AcademiesPage({ onNavigate, initialQuery = '' }: AcademiesPagePr
               <article key={a.id} className="card">
                 <div className="cover pic">
                   {a.cover ? (
-                    <img src={a.cover} alt={a.n} />
+                    <img src={a.cover} alt={a.n} loading="lazy" decoding="async" />
                   ) : (
                     <PitchArt seed={typeof a.id === 'number' ? a.id * 5 + 2 : a.id.length * 5 + 2} />
                   )}

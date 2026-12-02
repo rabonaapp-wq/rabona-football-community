@@ -41,6 +41,8 @@ export function Avatar({
         <img
           src={img}
           alt={name}
+          loading="lazy"
+          decoding="async"
           className="absolute inset-0 w-full h-full object-cover"
         />
       ) : (

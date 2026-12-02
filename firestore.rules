@@ -108,6 +108,24 @@ service cloud.firestore {
         (!('allowComments' in data) || data.allowComments is bool);
     }
 
+    // Validation for Story
+    function isValidStory(data) {
+      return data.keys().hasAll(['id', 'storyId', 'authorUid', 'authorName', 'contentType', 'visibility', 'likesCount', 'viewsCount', 'expiresAtMs']) &&
+        data.keys().hasOnly(['id', 'storyId', 'authorUid', 'authorName', 'authorPhoto', 'contentType', 'image', 'textContent', 'visibility', 'likesCount', 'viewsCount', 'expiresAtMs', 'createdAt', 'updatedAt']) &&
+        data.id is string && isValidId(data.id) &&
+        data.storyId is string && data.storyId == data.id &&
+        data.authorUid is string && data.authorUid == request.auth.uid &&
+        data.authorName is string && data.authorName.size() > 0 && data.authorName.size() <= 100 &&
+        (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 900000)) &&
+        data.contentType in ['photo', 'text'] &&
+        data.visibility == 'public' &&
+        data.likesCount is number && data.likesCount >= 0 &&
+        data.viewsCount is number && data.viewsCount >= 0 &&
+        data.expiresAtMs is number && data.expiresAtMs > 0 &&
+        ((data.contentType == 'photo' && 'image' in data && data.image is string && data.image.size() > 0 && data.image.size() <= 900000) ||
+         (data.contentType == 'text' && 'textContent' in data && data.textContent is string && data.textContent.size() > 0 && data.textContent.size() <= 2000));
+    }
+
     // Validation for Booking
     function isValidBooking(data) {
       return data.keys().hasAll(['id', 'userUid', 'academyId', 'date', 'status']) &&
@@ -262,14 +280,53 @@ service cloud.firestore {
 
     // Stories
     match /stories/{storyId} {
-      allow get, list, create, update, delete: if false;
+      allow get: if isSignedIn() && isValidId(storyId) &&
+        (resource.data.visibility == 'public' || resource.data.authorUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+        (resource.data.visibility == 'public' || resource.data.authorUid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(storyId) &&
+        storyId == request.auth.uid &&
+        isValidStory(incoming()) &&
+        incoming().id == storyId;
+      allow update: if isSignedIn() && isValidId(storyId) && isValidStory(incoming()) && (
+        (existing().authorUid == request.auth.uid &&
+          incoming().id == existing().id &&
+          incoming().authorUid == existing().authorUid) ||
+        (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
+          incoming().likesCount is number && incoming().likesCount >= 0 &&
+          (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1) &&
+          ((incoming().likesCount == existing().likesCount + 1 &&
+            getAfter(/databases/$(database)/documents/stories/$(storyId)/likes/$(request.auth.uid)).data.uid == request.auth.uid) ||
+           (incoming().likesCount == existing().likesCount - 1 &&
+            !existsAfter(/databases/$(database)/documents/stories/$(storyId)/likes/$(request.auth.uid))))) ||
+        (incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt']) &&
+          incoming().viewsCount is number &&
+          incoming().viewsCount == existing().viewsCount + 1 &&
+          getAfter(/databases/$(database)/documents/stories/$(storyId)/views/$(request.auth.uid)).data.uid == request.auth.uid) ||
+        isAdmin()
+      );
+      allow delete: if isAdmin() || (isSignedIn() && isValidId(storyId) && existing().authorUid == request.auth.uid);
 
       match /views/{viewerId} {
-        allow get, list, create, update, delete: if false;
+        allow get: if isSignedIn() && isValidId(storyId) && isOwner(viewerId);
+        allow list: if isSignedIn() && isValidId(storyId) &&
+          get(/databases/$(database)/documents/stories/$(storyId)).data.authorUid == request.auth.uid;
+        allow create: if isSignedIn() && isValidId(storyId) && isOwner(viewerId) &&
+          incoming().keys().hasOnly(['uid', 'createdAt']) &&
+          incoming().uid == request.auth.uid;
+        allow update, delete: if false;
       }
 
       match /likes/{userId} {
-        allow get, list, create, update, delete: if false;
+        allow get: if isSignedIn() && isValidId(storyId) &&
+          (isOwner(userId) || get(/databases/$(database)/documents/stories/$(storyId)).data.authorUid == request.auth.uid);
+        allow list: if isSignedIn() && isValidId(storyId) &&
+          get(/databases/$(database)/documents/stories/$(storyId)).data.authorUid == request.auth.uid;
+        allow create: if isSignedIn() && isValidId(storyId) && isOwner(userId) &&
+          incoming().keys().hasOnly(['uid', 'createdAt']) &&
+          incoming().uid == request.auth.uid;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(storyId) && isOwner(userId);
       }
     }
 

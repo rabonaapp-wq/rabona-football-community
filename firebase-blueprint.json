@@ -35,10 +35,27 @@
         "matches": { "type": "number" },
         "goals": { "type": "number" },
         "assists": { "type": "number" },
+        "cardPhotoURL": { "type": "string", "maxLength": 400000 },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
       "required": ["uid", "firstName", "lastName", "foot", "position"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Publicly readable non-PII user profile projection",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "photoURL": { "type": "string" },
+        "cardPhotoURL": { "type": "string" },
+        "coverURL": { "type": "string" },
+        "bio": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["player", "coach", "academy", "admin"] },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "displayName", "role"]
     },
     "CoachProfile": {
       "title": "CoachProfile",
@@ -100,9 +117,13 @@
         "id": { "type": "string", "maxLength": 128 },
         "authorUid": { "type": "string", "maxLength": 128 },
         "authorName": { "type": "string", "maxLength": 100 },
-        "authorRole": { "type": "string", "maxLength": 50 },
+        "authorPhoto": { "type": "string" },
+        "role": { "type": "string", "maxLength": 50 },
         "text": { "type": "string", "maxLength": 2000 },
-        "mediaUrl": { "type": "string", "maxLength": 1024 },
+        "media": { "type": "string" },
+        "mediaUrls": { "type": "array" },
+        "audience": { "type": "string", "enum": ["all", "fol", "me"] },
+        "allowComments": { "type": "boolean" },
         "likesCount": { "type": "number" },
         "commentsCount": { "type": "number" },
         "createdAt": { "type": "string" },
@@ -113,6 +134,48 @@
     "PostLike": {
       "title": "PostLike",
       "description": "Post like record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["uid"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "24-hour player/coach/academy story",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "storyId": { "type": "string", "maxLength": 128 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorPhoto": { "type": "string", "maxLength": 900000 },
+        "contentType": { "type": "string", "enum": ["photo", "text"] },
+        "image": { "type": "string", "maxLength": 900000 },
+        "textContent": { "type": "string", "maxLength": 2000 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "likesCount": { "type": "number" },
+        "viewsCount": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "storyId", "authorUid", "authorName", "contentType", "visibility", "likesCount", "viewsCount", "expiresAtMs"]
+    },
+    "StoryLike": {
+      "title": "StoryLike",
+      "description": "Story like record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["uid"]
+    },
+    "StoryView": {
+      "title": "StoryView",
+      "description": "Story view tracking record",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
@@ -174,6 +237,10 @@
       "schema": "User",
       "description": "Registered users index and accounts"
     },
+    "/publicProfiles/{userId}": {
+      "schema": "PublicProfile",
+      "description": "Public user profile projection without PII"
+    },
     "/players/{userId}": {
       "schema": "PlayerProfile",
       "description": "Player athlete profiles"
@@ -193,6 +260,18 @@
     "/posts/{postId}/likes/{userId}": {
       "schema": "PostLike",
       "description": "Post like tracking to prevent duplicate likes"
+    },
+    "/stories/{storyId}": {
+      "schema": "Story",
+      "description": "24-hour user stories"
+    },
+    "/stories/{storyId}/likes/{userId}": {
+      "schema": "StoryLike",
+      "description": "Story like tracking"
+    },
+    "/stories/{storyId}/views/{viewerId}": {
+      "schema": "StoryView",
+      "description": "Story view tracking"
     },
     "/bookings/{bookingId}": {
       "schema": "Booking",

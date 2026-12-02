@@ -67,23 +67,25 @@ const AuthContext = createContext<AuthContextType>({
 });
 
 async function loadFirestoreServices() {
-  const [firestore, db] = await Promise.all([
-    import('firebase/firestore/lite'),
-    getFirebaseDb(),
+  const [firestore, { db }] = await Promise.all([
+    import('firebase/firestore'),
+    import('../lib/firebaseDb'),
   ]);
   return { firestore, db };
 }
 
+function readCachedUserProfile(): UserProfile | null {
+  try {
+    const s = localStorage.getItem('rabona_user');
+    return s ? JSON.parse(s) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
-  const [userProfile, setUserProfile] = useState<UserProfile | null>(() => {
-    try {
-      const s = localStorage.getItem('rabona_user');
-      return s ? JSON.parse(s) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(readCachedUserProfile);
   const pendingProfileFetches = useRef(new Map<string, Promise<UserProfile | null>>());
   const [loading, setLoading] = useState(true);
   const [isNewUser, setIsNewUser] = useState(false);
@@ -92,9 +94,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [activeAccount, setActiveAccountState] = useState<ActiveAccount>(() => (
     localStorage.getItem('rabona_active_account') === 'academy' ? 'academy' : 'personal'
   ));
+  const activeAccountRef = useRef<ActiveAccount>(activeAccount);
 
   const switchAccount = (account: ActiveAccount) => {
     const nextAccount = account === 'academy' && !isAcademyOwner ? 'personal' : account;
+    activeAccountRef.current = nextAccount;
     setActiveAccountState(nextAccount);
     localStorage.setItem('rabona_active_account', nextAccount);
   };
@@ -109,45 +113,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const { firestore, db } = await loadFirestoreServices();
         const { doc, getDoc, setDoc, serverTimestamp } = firestore;
-        phase = 'reading the authentication token';
-        const token = await user.getIdTokenResult();
-        let adminDocumentExists = false;
-        if (token.claims.admin !== true) {
-          try {
-            const adminSnapshot = await getDoc(doc(db, 'admins', user.uid));
-            adminDocumentExists = adminSnapshot.exists();
-          } catch (error) {
-            console.warn('Unable to verify the admin document; using token claims only.', error);
-          }
-        }
-        setIsAdmin(token.claims.admin === true || adminDocumentExists);
+        phase = 'reading authentication token and profile documents';
+        const [token, snap, academySnapshot] = await Promise.all([
+          user.getIdTokenResult(),
+          getDoc(doc(db, 'users', user.uid)),
+          getDoc(doc(db, 'academies', user.uid)),
+        ]);
 
-        phase = 'loading the user document';
-        const snap = await getDoc(doc(db, 'users', user.uid));
-        phase = 'loading academy ownership';
-        const academySnapshot = await getDoc(doc(db, 'academies', user.uid));
-        setIsAcademyOwner(academySnapshot.exists() && academySnapshot.data().ownerUid === user.uid);
-        if (!academySnapshot.exists() && activeAccount === 'academy') {
-          switchAccount('personal');
+        const ownsAcademy = academySnapshot.exists() && academySnapshot.data().ownerUid === user.uid;
+        setIsAcademyOwner(ownsAcademy);
+        if (!academySnapshot.exists() && activeAccountRef.current === 'academy') {
+          activeAccountRef.current = 'personal';
+          setActiveAccountState('personal');
+          localStorage.setItem('rabona_active_account', 'personal');
         }
+
+        const role = snap.exists() ? snap.data()?.role : null;
+        phase = 'loading role and admin permissions';
+        const [adminSnapshot, roleSnapshot] = await Promise.all([
+          token.claims.admin === true
+            ? Promise.resolve(null)
+            : getDoc(doc(db, 'admins', user.uid)).catch((error) => {
+                console.warn('Unable to verify the admin document; using token claims only.', error);
+                return null;
+              }),
+          role === 'player'
+            ? getDoc(doc(db, 'players', user.uid))
+            : role === 'coach'
+              ? getDoc(doc(db, 'coaches', user.uid))
+              : role === 'academy'
+                ? Promise.resolve(academySnapshot)
+                : Promise.resolve(null),
+        ]);
+
+        const adminDocumentExists = Boolean(adminSnapshot?.exists());
+        setIsAdmin(token.claims.admin === true || adminDocumentExists);
 
         if (snap.exists()) {
           const data = snap.data();
-          let roleData = null;
-
-          if (data.role === 'player') {
-            phase = 'loading the player document';
-            const playerSnapshot = await getDoc(doc(db, 'players', user.uid));
-            if (playerSnapshot.exists()) roleData = playerSnapshot.data();
-          } else if (data.role === 'coach') {
-            phase = 'loading the coach document';
-            const coachSnapshot = await getDoc(doc(db, 'coaches', user.uid));
-            if (coachSnapshot.exists()) roleData = coachSnapshot.data();
-          } else if (data.role === 'academy') {
-            phase = 'loading the academy document';
-            const academyRoleSnapshot = await getDoc(doc(db, 'academies', user.uid));
-            if (academyRoleSnapshot.exists()) roleData = academyRoleSnapshot.data();
-          }
+          const roleData = roleSnapshot?.exists() ? roleSnapshot.data() : null;
           const academyData = academySnapshot.exists() ? academySnapshot.data() : undefined;
 
           const profile: UserProfile = {
@@ -181,7 +185,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               console.warn('Unable to sync the public profile projection; the signed-in profile remains available.', error);
             });
           }
-          localStorage.setItem('rabona_user', JSON.stringify({
+          const cachePayload = {
             ...profile,
             firstName: roleData?.firstName || profile.displayName.split(' ')[0] || 'لاعب',
             lastName: roleData?.lastName || profile.displayName.split(' ')[1] || '',
@@ -198,7 +202,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               governorate: roleData?.governorate || '',
               city: roleData?.city || '',
             },
-          }));
+          };
+          try {
+            localStorage.setItem('rabona_user', JSON.stringify(cachePayload));
+          } catch {
+            try {
+              localStorage.setItem('rabona_user', JSON.stringify({ ...cachePayload, cover: '', coverURL: '' }));
+            } catch {}
+          }
           return profile;
         }
 
@@ -233,15 +244,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setCurrentUser(user);
       if (user) {
+        const cached = readCachedUserProfile();
+        if (cached && cached.uid === user.uid && cached.isRegistered) {
+          setUserProfile(cached);
+          setIsNewUser(false);
+          setIsAcademyOwner(Boolean(cached.hasAcademy));
+          setLoading(false);
+          void fetchProfile(user);
+          return;
+        }
+        setUserProfile(null);
+        setIsNewUser(false);
+        setIsAdmin(false);
+        setIsAcademyOwner(false);
+        await fetchProfile(user);
+      } else {
         setUserProfile(null);
         setIsNewUser(false);
         setIsAdmin(false);
         setIsAcademyOwner(false);
         switchAccount('personal');
-        await fetchProfile(user);
-      } else {
-        setUserProfile(null);
-        setIsNewUser(false);
         localStorage.removeItem('rabona_user');
       }
       setLoading(false);
@@ -599,16 +621,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updatedAt: serverTimestamp(),
       };
 
-      await setDoc(userRef, fullDoc, { merge: true });
-      await setDoc(doc(db, 'publicProfiles', uid), {
-        uid,
-        displayName: fullDoc.displayName,
-        photoURL: fullDoc.photoURL,
-        coverURL: fullDoc.coverURL,
-        bio: fullDoc.bio,
-        role: fullDoc.role,
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
+      await Promise.all([
+        setDoc(userRef, fullDoc, { merge: true }),
+        setDoc(doc(db, 'publicProfiles', uid), {
+          uid,
+          displayName: fullDoc.displayName,
+          photoURL: fullDoc.photoURL,
+          coverURL: fullDoc.coverURL,
+          bio: fullDoc.bio,
+          role: fullDoc.role,
+          updatedAt: serverTimestamp(),
+        }, { merge: true }),
+      ]);
       setUserProfile((prev) => (prev ? {
         ...prev,
         photoURL: fullDoc.photoURL,
