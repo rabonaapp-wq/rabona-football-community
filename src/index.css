@@ -340,6 +340,14 @@ svg.i {
   min-width: 0;
 }
 
+.app-content :where(main, section, article, aside, header, footer, nav) {
+  min-width: 0;
+}
+
+.app-content :where(h1, h2, h3, p, small, strong, time, button, a) {
+  overflow-wrap: anywhere;
+}
+
 .page-shell {
   width: min(100%, 720px);
   min-width: 0;
@@ -3375,9 +3383,9 @@ label, .lb {
 }
 .pp {
   position: absolute;
-  width: 54px;
-  height: 54px;
-  margin: -27px 0 0 -27px;
+  width: 42px;
+  height: 42px;
+  margin: -21px 0 0 -21px;
   border-radius: 50%;
   background: rgba(11, 11, 11, 0.78);
   border: 2px solid rgba(255, 255, 255, 0.35);
@@ -3396,9 +3404,20 @@ label, .lb {
   background: var(--green);
   border-color: #fff;
   color: #04170B;
-  transform: scale(1.12);
-  box-shadow: 0 0 0 6px rgba(0, 200, 83, 0.25);
+  transform: none;
+  box-shadow: 0 0 0 4px rgba(0, 200, 83, 0.25);
 }
+
+@media (max-width: 360px) {
+  .screen {
+    padding-inline: 16px;
+  }
+
+  .step.on {
+    padding-inline: 18px;
+  }
+}
+
 .possel {
   text-align: center;
   color: var(--muted);
@@ -7492,15 +7511,6 @@ body {
   font-size: 11px;
 }
 
-.community-footnote {
-  padding: 0 4px;
-  color: #64717d;
-  font: 700 10px/1.5 'Inter', sans-serif;
-  letter-spacing: 0.08em;
-  direction: ltr;
-  text-align: right;
-}
-
 .widget-heading {
   display: flex;
   align-items: center;
@@ -7509,18 +7519,10 @@ body {
   margin-bottom: 12px;
 }
 
-.widget-eyebrow,
 .widget-caption {
   color: var(--muted);
   font: 600 9px/1.5 'Inter', 'Alexandria', sans-serif;
   letter-spacing: 0.06em;
-}
-
-.widget-eyebrow {
-  display: block;
-  margin-bottom: 4px;
-  direction: ltr;
-  text-align: right;
 }
 
 .match-status {
@@ -7895,25 +7897,6 @@ body {
   transform: rotate(-3deg);
 }
 
-.profile-cover-wordmark {
-  position: absolute;
-  z-index: 4;
-  top: 22px;
-  inset-inline-start: 26px;
-  color: rgba(244, 246, 248, 0.85);
-  font: 800 13px/1 Inter, sans-serif;
-  letter-spacing: 0.18em;
-  direction: ltr;
-}
-
-.profile-cover-wordmark i {
-  margin-inline-start: 8px;
-  color: var(--green);
-  font-size: 10px;
-  font-style: normal;
-  letter-spacing: 0.2em;
-}
-
 .profile-cover-edit {
   position: absolute;
   z-index: 2;
@@ -8004,25 +7987,6 @@ body {
 .profile-identity-copy {
   min-width: 0;
   padding-bottom: 5px;
-}
-
-.profile-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted);
-  font: 700 10px/1.5 Inter, Alexandria, sans-serif;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.profile-eyebrow > span {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 7px;
-  border-radius: 50%;
-  background: var(--green);
-  box-shadow: 0 0 12px rgba(181, 245, 66, 0.42);
 }
 
 .profile-identity-copy h1 {
@@ -8853,12 +8817,6 @@ video.profile-post-media {
     height: 220px;
   }
 
-  .profile-cover-wordmark {
-    top: 15px;
-    inset-inline-start: 15px;
-    font-size: 11px;
-  }
-
   .profile-cover-edit {
     inset-inline-end: 12px;
     bottom: 12px;
@@ -8902,10 +8860,6 @@ video.profile-post-media {
   .profile-identity-copy > p {
     margin-top: 8px;
     font-size: 12px;
-  }
-
-  .profile-eyebrow {
-    font-size: 8px;
   }
 
   .profile-identity-meta {

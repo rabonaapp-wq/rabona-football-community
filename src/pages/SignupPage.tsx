@@ -65,12 +65,12 @@ const POSITIONS = [
   { id: '1', label: 'ST', val: 'ST', left: '50%', top: '15%' },
   { id: '2', label: 'LW', val: 'LW', left: '15%', top: '30%' },
   { id: '3', label: 'RW', val: 'RW', left: '85%', top: '30%' },
-  { id: '4', label: 'CAM', val: 'CAM', left: '50%', top: '42%' },
+  { id: '4', label: 'CAM', val: 'CAM', left: '50%', top: '39%' },
   { id: '5', label: 'CM', val: 'CM', left: '50%', top: '55%' },
   { id: '6', label: 'LB', val: 'LB', left: '13%', top: '68%' },
   { id: '7', label: 'RB', val: 'RB', left: '87%', top: '68%' },
-  { id: '8', label: 'CB', val: 'CB', left: '50%', top: '77%' },
-  { id: '9', label: 'GK', val: 'GK', left: '50%', top: '90%' },
+  { id: '8', label: 'CB', val: 'CB', left: '50%', top: '76%' },
+  { id: '9', label: 'GK', val: 'GK', left: '50%', top: '92%' },
 ];
 
 const ACADEMY_FEATURES = [

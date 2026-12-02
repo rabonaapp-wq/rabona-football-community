@@ -838,7 +838,6 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
         <section className="football-widget">
           <header className="widget-heading">
             <div>
-              <span className="widget-eyebrow">RABONA CENTER</span>
               <h2>المباريات</h2>
             </div>
             <span className="match-status unavailable">
@@ -1456,7 +1455,6 @@ export function HomeFeed({ onNavigate }: HomeFeedProps) {
           </button>
         </section>
 
-        <p className="community-footnote">RABONA · FEEL THE GAME</p>
       </aside>
 
       {/* ── Comments Modal ── */}
