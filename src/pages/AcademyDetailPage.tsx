@@ -10,6 +10,7 @@ import { db } from '../lib/firebaseDb';
 import { useAuth } from '../context/AuthContext';
 import { createPayment } from '../lib/paymentApi';
 import { DemoCheckoutPage } from './DemoCheckoutPage';
+import { AcademyRelationshipPanel } from '../components/AcademyRelationshipPanel';
 
 interface AcademyDetailPageProps {
   academyId?: string | number;
@@ -53,6 +54,7 @@ export function AcademyDetailPage({
         const data = snapshot.data();
         setAcademy({
           id: snapshot.id,
+          ownerUid: data.ownerUid || '',
           n: data.name || 'أكاديمية بدون اسم',
           area: [data.governorate, data.city].filter(Boolean).join(' - ') || data.address || 'الموقع غير محدد',
           address: data.address || '',
@@ -270,6 +272,11 @@ export function AcademyDetailPage({
           <button type="button" className="btn ghost">متابعة</button>
           <button type="button" className="btn" onClick={() => setShowSubModal(true)}>اشترك الآن</button>
         </div>
+        <AcademyRelationshipPanel
+          academyId={String(academy.id)}
+          academyOwnerUid={academy.ownerUid}
+          onNavigate={onNavigate}
+        />
 
         <nav className="page-tabs" aria-label="أقسام صفحة الأكاديمية">
           <a href="#about">المنشورات</a>

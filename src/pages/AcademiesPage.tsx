@@ -16,6 +16,7 @@ interface AcademiesPageProps {
 
 export interface AcademyItem {
   id: string | number;
+  ownerUid?: string;
   n: string;
   area: string;
   address?: string;
@@ -59,6 +60,7 @@ export function AcademiesPage({ onNavigate, initialQuery = '' }: AcademiesPagePr
           const data = academyDoc.data();
           return {
             id: academyDoc.id,
+            ownerUid: data.ownerUid || '',
             n: data.name || 'أكاديمية بدون اسم',
             area: [data.governorate, data.city].filter(Boolean).join(' - ') || data.address || 'الموقع غير محدد',
             address: data.address || '',

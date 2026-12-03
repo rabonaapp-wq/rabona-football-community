@@ -13,6 +13,7 @@ const LoginPage = lazy(() => import('./pages/LoginPage').then((module) => ({ def
 const SignupPage = lazy(() => import('./pages/SignupPage').then((module) => ({ default: module.SignupPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })));
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage').then((module) => ({ default: module.NotificationsPage })));
+const MessagesPage = lazy(() => import('./pages/MessagesPage').then((module) => ({ default: module.MessagesPage })));
 const StorePage = lazy(() => import('./pages/StorePage').then((module) => ({ default: module.StorePage })));
 const DemoCheckoutPage = lazy(() => import('./pages/DemoCheckoutPage').then((module) => ({ default: module.DemoCheckoutPage })));
 
@@ -56,6 +57,7 @@ export default function App() {
           'signup',
           'settings',
           'notifications',
+          'messages',
           'demo-checkout',
         ].includes(hash)
       ) {
@@ -201,6 +203,9 @@ export default function App() {
           {currentPage === 'settings' && <SettingsPage onNavigate={navigateTo} />}
           {currentPage === 'notifications' && (
             <NotificationsPage onNavigate={navigateTo} />
+          )}
+          {currentPage === 'messages' && (
+            <MessagesPage conversationId={pageParams.conversationId} />
           )}
           {currentPage === 'demo-checkout' && (
             <DemoCheckoutPage
