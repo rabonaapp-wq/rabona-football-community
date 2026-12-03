@@ -59,11 +59,30 @@ service cloud.firestore {
     // Validation for Player profile
     function isValidPlayer(data) {
       return data.keys().hasAll(['uid', 'firstName', 'lastName', 'foot', 'position']) &&
+        data.keys().hasOnly(['uid', 'firstName', 'lastName', 'dob', 'foot', 'position', 'governorate', 'city', 'address', 'number', 'matches', 'goals', 'assists', 'cardPhotoURL', 'rating', 'attributes', 'manOfTheMatch', 'ownerCardOverride', 'createdAt', 'updatedAt']) &&
         data.uid is string && data.uid == request.auth.uid &&
         data.firstName is string && data.firstName.size() <= 50 &&
         data.lastName is string && data.lastName.size() <= 50 &&
         data.foot in ['يمنى', 'يسرى'] &&
-        data.position is string && data.position.size() <= 50;
+        data.position is string && data.position.size() <= 50 &&
+        (!('rating' in data) || (data.rating is int && data.rating >= 1 && data.rating <= 99)) &&
+        (!('manOfTheMatch' in data) || data.manOfTheMatch is bool) &&
+        (!('ownerCardOverride' in data) || data.ownerCardOverride is bool) &&
+        (!('attributes' in data) ||
+          (data.attributes is map &&
+            data.attributes.keys().hasAll(['pac', 'dri', 'sho', 'def', 'pas', 'phy']) &&
+            data.attributes.keys().hasOnly(['pac', 'dri', 'sho', 'def', 'pas', 'phy']) &&
+            data.attributes.pac is int && data.attributes.pac >= 1 && data.attributes.pac <= 99 &&
+            data.attributes.dri is int && data.attributes.dri >= 1 && data.attributes.dri <= 99 &&
+            data.attributes.sho is int && data.attributes.sho >= 1 && data.attributes.sho <= 99 &&
+            data.attributes.def is int && data.attributes.def >= 1 && data.attributes.def <= 99 &&
+            data.attributes.pas is int && data.attributes.pas >= 1 && data.attributes.pas <= 99 &&
+            data.attributes.phy is int && data.attributes.phy >= 1 && data.attributes.phy <= 99));
+    }
+
+    function isValidNewPlayer(data) {
+      return isValidPlayer(data) &&
+        data.keys().hasOnly(['uid', 'firstName', 'lastName', 'dob', 'foot', 'position', 'governorate', 'city', 'address', 'number', 'matches', 'goals', 'assists', 'cardPhotoURL', 'createdAt', 'updatedAt']);
     }
 
     // Validation for Coach profile
@@ -143,6 +162,43 @@ service cloud.firestore {
         get(/databases/$(database)/documents/academies/$(academyId)).data.ownerUid == request.auth.uid;
     }
 
+    function isActiveAccount(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        (!('isRegistered' in get(/databases/$(database)/documents/users/$(userId)).data) ||
+          get(/databases/$(database)/documents/users/$(userId)).data.isRegistered != false) &&
+        (!('status' in get(/databases/$(database)/documents/users/$(userId)).data) ||
+          get(/databases/$(database)/documents/users/$(userId)).data.status in ['active', 'ok']);
+    }
+
+    function isActiveAcademyCoach(academyId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/academies/$(academyId)/coachRelationships/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/academies/$(academyId)/coachRelationships/$(request.auth.uid)).data.status == 'active' &&
+        isActiveAccount(request.auth.uid) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'coach' &&
+        exists(/databases/$(database)/documents/coaches/$(request.auth.uid));
+    }
+
+    function canManageAcademy(academyId) {
+      return isAdmin() || isAcademyOwner(academyId) || isActiveAcademyCoach(academyId);
+    }
+
+    function canReadAcademyMember(academyId, playerUid) {
+      return isAdmin() || isAcademyOwner(academyId) || isActiveAcademyCoach(academyId) ||
+        (isSignedIn() && request.auth.uid == playerUid);
+    }
+
+    function canReadConversation(data) {
+      return isSignedIn() && isActiveAccount(request.auth.uid) && (
+        data.playerUid == request.auth.uid ||
+        (data.recipientType == 'coach' && data.recipientId == request.auth.uid &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'coach' &&
+          exists(/databases/$(database)/documents/coaches/$(request.auth.uid))) ||
+        (data.recipientType == 'academy' &&
+          (isAcademyOwner(data.recipientId) || isActiveAcademyCoach(data.recipientId)))
+      );
+    }
+
     // Users Collection
     match /users/{userId} {
       allow get: if isAdmin() || isOwner(userId);
@@ -176,8 +232,10 @@ service cloud.firestore {
         (incoming().role in ['player', 'coach', 'academy'] ||
           (incoming().role == 'admin' && isAdmin()));
       allow update: if isSignedIn() && (isAdmin() || isOwner(userId)) &&
-        incoming().keys().hasOnly(['uid', 'displayName', 'photoURL', 'cardPhotoURL', 'coverURL', 'bio', 'role', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'displayName', 'photoURL', 'cardPhotoURL', 'coverURL', 'bio', 'role', 'position', 'foot', 'rating', 'attributes', 'manOfTheMatch', 'ownerCardOverride', 'updatedAt']) &&
         incoming().uid == userId &&
+        (isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'cardPhotoURL', 'coverURL', 'bio', 'role', 'updatedAt'])) &&
         (isAdmin() || (incoming().role in ['player', 'coach', 'academy'] &&
           (!('role' in existing()) || incoming().role == existing().role)));
       allow delete: if isAdmin() || isOwner(userId);
@@ -187,9 +245,10 @@ service cloud.firestore {
     match /players/{userId} {
       allow get: if isAdmin() || isOwner(userId);
       allow list: if isAdmin();
-      allow create: if isSignedIn() && isOwner(userId) && isValidPlayer(incoming());
+      allow create: if isSignedIn() && isOwner(userId) && isValidNewPlayer(incoming());
       allow update: if isSignedIn() && (
-        (isOwner(userId) && isValidPlayer(incoming()) && incoming().uid == existing().uid) ||
+        (isOwner(userId) && isValidPlayer(incoming()) && incoming().uid == existing().uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['cardPhotoURL', 'updatedAt'])) ||
         isAdmin()
       );
       allow delete: if isAdmin();
@@ -219,6 +278,39 @@ service cloud.firestore {
         (isAdmin() && isValidAcademyUpdate())
       );
       allow delete: if isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+
+      match /joinRequests/{playerUid} {
+        allow get, list: if isAdmin() || isAcademyOwner(academyId) ||
+          (isSignedIn() && request.auth.uid == playerUid);
+        allow create, update, delete: if false;
+
+        match /events/{eventId} {
+          allow read, write: if false;
+        }
+      }
+
+      match /members/{playerUid} {
+        allow get, list: if canReadAcademyMember(academyId, playerUid);
+        allow create, update, delete: if false;
+
+        match /{recordType}/{recordId} {
+          allow get, list: if canReadAcademyMember(academyId, playerUid) &&
+            recordType in ['training', 'attendance', 'evaluations', 'subscriptions'];
+          allow create, update, delete: if false;
+        }
+      }
+
+      match /coachRelationships/{coachUid} {
+        allow get: if isAdmin() || isAcademyOwner(academyId) ||
+          (isSignedIn() && request.auth.uid == coachUid);
+        allow list: if isAdmin() || isAcademyOwner(academyId) ||
+          (isSignedIn() && resource.data.coachUid == request.auth.uid);
+        allow create, update, delete: if false;
+
+        match /events/{eventId} {
+          allow read, write: if false;
+        }
+      }
     }
 
     // Posts Collection
@@ -374,12 +466,38 @@ service cloud.firestore {
 
     // Notifications Collection
     match /notifications/{notificationId} {
-      allow get: if isSignedIn() && (resource.data.userUid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.userUid == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() &&
+        ((('recipientUid' in resource.data) && resource.data.recipientUid == request.auth.uid) ||
+         (('userUid' in resource.data) && resource.data.userUid == request.auth.uid) || isAdmin());
+      allow list: if isSignedIn() &&
+        ((('recipientUid' in resource.data) && resource.data.recipientUid == request.auth.uid) ||
+         (('userUid' in resource.data) && resource.data.userUid == request.auth.uid) || isAdmin());
       allow create: if isAdmin();
-      allow update: if isSignedIn() && resource.data.userUid == request.auth.uid &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['read']);
-      allow delete: if isSignedIn() && resource.data.userUid == request.auth.uid;
+      allow update: if isSignedIn() &&
+        (((('recipientUid' in resource.data) && resource.data.recipientUid == request.auth.uid) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['readAt']) &&
+         (incoming().readAt == request.time || incoming().readAt == null)) ||
+         ((('userUid' in resource.data) && resource.data.userUid == request.auth.uid) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read'])));
+      allow delete: if isSignedIn() &&
+        ((('recipientUid' in resource.data) && resource.data.recipientUid == request.auth.uid) ||
+         (('userUid' in resource.data) && resource.data.userUid == request.auth.uid));
+    }
+
+    match /conversations/{conversationId} {
+      allow get, list: if canReadConversation(resource.data);
+      allow create, update, delete: if false;
+
+      match /messages/{messageId} {
+        allow get, list: if exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
+          canReadConversation(get(/databases/$(database)/documents/conversations/$(conversationId)).data);
+        allow create, update, delete: if false;
+      }
+    }
+
+    match /reports/{reportId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
     }
 
     // Test connection doc

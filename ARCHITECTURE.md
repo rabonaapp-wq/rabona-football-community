@@ -58,6 +58,7 @@ Cloud Firestore stores structured application data. Firebase Storage stores uplo
 - `bookings`
 - `profile`
 - `notifications`
+- `messages`
 - `settings`
 - `store`
 - `admin`
@@ -112,13 +113,30 @@ the ownership check; this is separate from platform administration.
 | Identity | `users/{uid}` | Authenticated registration; limited self profile updates |
 | Public projection | `publicProfiles/{uid}` | Authenticated registration and controlled profile updates |
 | Role data | `players/{uid}`, `coaches/{uid}`, `academies/{uid}` | Authenticated registration; academy owner/admin rules for later edits |
+| Player-card rating | `players/{uid}.attributes`, `players/{uid}.rating`, public projection | Player initialization trigger and academy/coach evaluation callable |
 | Community | `posts/{postId}`, `stories/{uid}` | Existing owner and moderation rules |
+| Academy membership | `academies/{academyId}/joinRequests/{playerUid}`, `members/{playerUid}` | Relationship Cloud Functions |
+| Academy coaches | `academies/{academyId}/coachRelationships/{coachUid}` | Relationship Cloud Functions |
+| Academy records | `academies/{academyId}/members/{playerUid}/{attendance,evaluations,subscriptions}` | Evaluations are written by the rating callable; attendance and subscriptions are not implemented |
 | Academy access | `bookings/{id}`, `subscriptions/{paymentId}` | Existing Firestore rules and verified lifecycle transitions |
+| Messaging | `conversations/{conversationId}`, `messages/{messageId}`, `reports/{id}` | Messaging Cloud Functions |
+| Notifications | `notifications/{notificationId}` | Cloud Functions and Firestore triggers |
 | Payments | `payments/{paymentId}`, `paymentTransactions/{eventHash}` | Existing Firestore rules; no payment backend is enabled |
 | Administration | `admins/{uid}`, admin claims | Trusted Admin SDK only |
 
 The role document ID is the Firebase Auth UID for user-owned roles. Academy
 ownership is therefore explicit and cannot be transferred by a browser write.
+
+Player-card attributes initialize to 60. An academy owner or active linked coach
+can submit the six 1–99 skill attributes for an active member with a training or
+match context. The callable validates that relationship, stores an evaluation
+record, calculates OVR using position-specific weights, and updates the public
+projection. Players can update their card photo but cannot write their attributes
+or OVR directly. General app activity does not raise football attributes. The
+FIFA design is reserved for a coach-confirmed Man of the Match award; otherwise
+the card is Silver below 75 OVR and Gold from 75. The verified owner account has
+a server-applied 99 OVR owner-card override and the blue design, without being
+marked as Man of the Match or participating in academy evaluations.
 
 ## 6. Main Feature Modules
 
@@ -128,6 +146,7 @@ ownership is therefore explicit and cannot be transferred by a browser write.
 | NewPostPage | Compose text, upload up to four images, optional match score, publish | `posts`, Storage |
 | AcademiesPage | Search, filtering, location ranking, academy cards | `academies` |
 | AcademyDetailPage | Public academy page, plans, reviews, map, subscription entry | `academies`, `bookings` |
+| MessagesPage | Conversation requests, messages, block/report actions | `conversations`, `reports` |
 | BookingsPage | User academy subscriptions and booking records | `bookings`, `academies` |
 | ProfilePage | User profile, role data, media, activity | `publicProfiles`, `users`, `players`, `coaches`, `posts` |
 | StorePage | Store products, cart, orders | `orders` |
@@ -164,6 +183,42 @@ Client-side validation improves UX but is not the security boundary.
 - Some existing profile and story flows still use compressed data URLs; migrating them to Storage requires a controlled data migration.
 - Admin custom claims or `admins/{uid}` records must be provisioned through trusted Admin SDK or Console operations.
 - Store products and online payment are not production-enabled; orders remain a pending/manual-payment concern until a trusted catalog and payment flow exist.
+- Trusted write flows for academy attendance and member subscriptions are not implemented. The player-card evaluation callable writes evaluation records, but training/match attendance is not yet independently verified or used to calculate skill attributes.
+
+## 11. Academy Relationships and Communication
+
+Social following does not grant academy access. A player submits a callable-backed
+join request at `academies/{academyId}/joinRequests/{playerUid}`. Only the
+academy owner can accept or reject it. Acceptance atomically creates
+`academies/{academyId}/members/{playerUid}` with `status: active`; request
+events are retained in a server-only subcollection.
+
+Coach relationships are separate per academy at
+`academies/{academyId}/coachRelationships/{coachUid}`. Either the academy owner
+or coach can initiate a pending request, and only the other party can activate
+or reject it. This supports coaches joining multiple academies without sharing
+permissions between them.
+
+Player-started conversations use a deterministic SHA-256 ID derived from the
+player UID, recipient kind, and recipient ID. The first text message is stored
+with a `pending` conversation; only the recipient can accept or decline it.
+Additional messages require `accepted`. Academy inbox access is limited to its
+owner and active coaches; direct coach conversations are limited to that coach
+and the initiating player. Callables enforce active accounts, block checks, and
+server-side request/message/report limits. Clients cannot write conversations,
+messages, reports, relationship documents, or rate-limit records directly.
+
+Notifications are server-created in `notifications/{notificationId}` and
+scoped by `recipientUid`. The app currently handles academy relationship,
+messaging, social follow/like/comment, booking, attendance, evaluation, and
+member-subscription notification events. Notification read state is the only
+client-writable notification field.
+
+The current first implementation does not yet provide coach write workflows
+for attendance, evaluations, or member subscriptions; their access paths and
+notification triggers are prepared, while all client writes remain denied
+until those operations are added as validated callables. Existing local order
+notifications remain local and are not migrated by this change.
 
 ## 10. Runtime and Deployment
 

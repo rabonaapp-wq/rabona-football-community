@@ -1,6 +1,6 @@
 export interface NotificationItem {
   id: string;
-  t: 'training' | 'payment' | 'match' | 'store' | 'news';
+  t: 'training' | 'payment' | 'match' | 'store' | 'news' | 'academy' | 'coach' | 'social' | 'message' | 'evaluation' | 'subscription';
   title: string;
   body: string;
   m?: number;
@@ -8,6 +8,9 @@ export interface NotificationItem {
   ts?: number;
   href?: string;
   go?: string;
+  remote?: boolean;
+  entityType?: string;
+  entityId?: string;
 }
 
 export const NOTIFICATION_TYPES: Record<
@@ -19,6 +22,12 @@ export const NOTIFICATION_TYPES: Record<
   match: { l: 'المباريات', i: 'ball', c: '' },
   store: { l: 'المتجر', i: 'bag', c: 'am' },
   news: { l: 'إعلانات', i: 'mega', c: 'gr' },
+  academy: { l: 'الأكاديميات', i: 'cap', c: 'gr' },
+  coach: { l: 'المدربون', i: 'whistle', c: '' },
+  social: { l: 'التفاعلات', i: 'heart', c: '' },
+  message: { l: 'الرسائل', i: 'chat', c: '' },
+  evaluation: { l: 'التقييمات', i: 'star', c: 'am' },
+  subscription: { l: 'الاشتراكات', i: 'card', c: 'am' },
 };
 
 export const NOTIF_SEED: NotificationItem[] = [];

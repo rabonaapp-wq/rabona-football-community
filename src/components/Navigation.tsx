@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { Icon } from './Icons';
 import { Avatar } from './Avatar';
 import { getUnreadCount } from '../utils/notifications';
 import { useAuth } from '../context/AuthContext';
+import { db } from '../lib/firebaseDb';
 
 export type PageId =
   | 'home'
@@ -17,6 +19,7 @@ export type PageId =
   | 'signup'
   | 'settings'
   | 'notifications'
+  | 'messages'
   | 'demo-checkout';
 
 interface NavigationProps {
@@ -34,18 +37,38 @@ export function Navigation({
 }: NavigationProps) {
   const { currentUser: authUser, userProfile, isAdmin, isAcademyOwner, signOut } = useAuth();
   const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [remoteUnreadCount, setRemoteUnreadCount] = useState(0);
   const [cartCount, setCartCount] = useState<number>(0);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const updateCount = () => {
-      setUnreadCount(getUnreadCount());
+      setUnreadCount(getUnreadCount() + remoteUnreadCount);
     };
     updateCount();
     window.addEventListener('rabona_notif_changed', updateCount);
     return () => window.removeEventListener('rabona_notif_changed', updateCount);
-  }, []);
+  }, [remoteUnreadCount]);
+
+  useEffect(() => {
+    if (!authUser) {
+      setRemoteUnreadCount(0);
+      setUnreadCount(getUnreadCount());
+      return;
+    }
+    const unreadQuery = query(
+      collection(db, 'notifications'),
+      where('recipientUid', '==', authUser.uid),
+      where('readAt', '==', null),
+    );
+    return onSnapshot(unreadQuery, (snapshot) => {
+      setRemoteUnreadCount(snapshot.size);
+      setUnreadCount(snapshot.size + getUnreadCount());
+    }, (error) => {
+      console.error('Unable to count unread notifications:', error);
+    });
+  }, [authUser]);
 
   useEffect(() => {
     if (!profileMenuOpen) return;
@@ -217,6 +240,15 @@ export function Navigation({
               </span>
             )}
           </button>
+          <button
+            type="button"
+            className="ib"
+            aria-label="الرسائل"
+            style={currentPage === 'messages' ? { color: 'var(--green)' } : {}}
+            onClick={() => onNavigate('messages')}
+          >
+            <Icon name="chat" />
+          </button>
 
           <div className="profile-menu-wrap" ref={profileMenuRef}>
             <button
@@ -379,6 +411,14 @@ export function Navigation({
           >
             <Icon name="user" />
             حسابي
+          </button>
+          <button
+            type="button"
+            className={currentPage === 'messages' ? 'on' : ''}
+            onClick={() => onNavigate('messages')}
+          >
+            <Icon name="chat" />
+            الرسائل
           </button>
           <button
             type="button"

@@ -1,4 +1,16 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import { Icon } from '../components/Icons';
 import {
   loadNotifState,
@@ -9,6 +21,8 @@ import {
   NOTIFICATION_TYPES,
   NotificationItem,
 } from '../utils/notifications';
+import { db } from '../lib/firebaseDb';
+import { useAuth } from '../context/AuthContext';
 
 interface NotificationsPageProps {
   onNavigate?: (page: any, params?: Record<string, any>) => void;
@@ -17,10 +31,66 @@ interface NotificationsPageProps {
 const DAYS = ['اليوم', 'أمس', 'أقدم'];
 
 export function NotificationsPage({ onNavigate }: NotificationsPageProps) {
+  const { currentUser } = useAuth();
   const [filter, setFilter] = useState<string>('all');
   const [toastMsg, setToastMsg] = useState<string>('');
   const [showToast, setShowToast] = useState<boolean>(false);
   const [, setTick] = useState<number>(0);
+  const [remoteNotifications, setRemoteNotifications] = useState<NotificationItem[]>([]);
+  const [remoteError, setRemoteError] = useState('');
+
+  useEffect(() => {
+    if (!currentUser) {
+      setRemoteNotifications([]);
+      return;
+    }
+    const notificationsQuery = query(
+      collection(db, 'notifications'),
+      where('recipientUid', '==', currentUser.uid),
+      orderBy('createdAt', 'desc'),
+      limit(100),
+    );
+    return onSnapshot(notificationsQuery, (snapshot) => {
+      setRemoteNotifications(snapshot.docs.map((notification) => {
+        const data = notification.data();
+        return {
+          id: notification.id,
+          t: (data.category || 'news') as NotificationItem['t'],
+          title: String(data.title || 'إشعار جديد'),
+          body: String(data.body || ''),
+          ts: data.createdAt?.toMillis?.() || Date.now(),
+          un: !data.readAt,
+          remote: true,
+          entityType: data.entityType,
+          entityId: data.entityId,
+          href: data.entityType === 'conversation'
+            ? '#messages'
+            : data.entityType === 'academy' || data.entityType === 'membership' ||
+                data.entityType === 'coach_relationship'
+              ? '#academy'
+              : data.entityType === 'profile'
+                ? '#profile'
+                : data.entityType === 'booking'
+                  ? '#bookings'
+              : undefined,
+          go: data.entityType === 'conversation'
+            ? 'فتح المحادثة'
+            : data.entityType === 'academy' || data.entityType === 'membership' ||
+                data.entityType === 'coach_relationship'
+              ? 'عرض الأكاديمية'
+              : data.entityType === 'profile'
+                ? 'عرض الملف الشخصي'
+                : data.entityType === 'booking'
+                  ? 'عرض المواعيد'
+              : undefined,
+        };
+      }));
+      setRemoteError('');
+    }, (error) => {
+      console.error('Unable to load notifications:', error);
+      setRemoteError('تعذر تحميل الإشعارات المتزامنة.');
+    });
+  }, [currentUser]);
 
   // Trigger toast
   const triggerToast = useCallback((msg: string) => {
@@ -53,7 +123,8 @@ export function NotificationsPage({ onNavigate }: NotificationsPageProps) {
     return () => window.removeEventListener('rabona_notif_changed', handleNotifChange);
   }, []);
 
-  const allList = getAllNotifications();
+  const allList = [...remoteNotifications, ...getAllNotifications()]
+    .sort((a, b) => (b.ts || 0) - (a.ts || 0));
   const unreadCount = allList.filter((n) => n.un).length;
   const hasReadItems = allList.some((n) => !n.un);
 
@@ -61,6 +132,15 @@ export function NotificationsPage({ onNavigate }: NotificationsPageProps) {
   const handleToggleRead = (id: string) => {
     const current = allList.find((x) => x.id === id);
     if (!current) return;
+    if (current.remote) {
+      void updateDoc(doc(db, 'notifications', id), {
+        readAt: current.un ? serverTimestamp() : null,
+      }).catch((error) => {
+        console.error('Unable to update notification read status:', error);
+        setRemoteError('تعذر تحديث حالة الإشعار.');
+      });
+      return;
+    }
     const s = loadNotifState();
     s.read[id] = current.un ? true : false;
     saveNotifState(s);
@@ -69,6 +149,16 @@ export function NotificationsPage({ onNavigate }: NotificationsPageProps) {
 
   // Delete single notification
   const handleDelete = (id: string) => {
+    const current = allList.find((item) => item.id === id);
+    if (current?.remote) {
+      void deleteDoc(doc(db, 'notifications', id)).then(() => {
+        triggerToast('تم حذف الإشعار');
+      }).catch((error) => {
+        console.error('Unable to delete notification:', error);
+        setRemoteError('تعذر حذف الإشعار.');
+      });
+      return;
+    }
     const s = loadNotifState();
     s.del[id] = true;
     saveNotifState(s);
@@ -81,7 +171,15 @@ export function NotificationsPage({ onNavigate }: NotificationsPageProps) {
     const s = loadNotifState();
     allList.forEach((n) => {
       if (n.un) {
-        s.read[n.id] = true;
+        if (n.remote) {
+          void updateDoc(doc(db, 'notifications', n.id), { readAt: serverTimestamp() })
+            .catch((error) => {
+              console.error('Unable to mark notification as read:', error);
+              setRemoteError('تعذر تحديث بعض الإشعارات.');
+            });
+        } else {
+          s.read[n.id] = true;
+        }
       }
     });
     saveNotifState(s);
@@ -94,7 +192,14 @@ export function NotificationsPage({ onNavigate }: NotificationsPageProps) {
     const s = loadNotifState();
     allList.forEach((n) => {
       if (!n.un) {
-        s.del[n.id] = true;
+        if (n.remote) {
+          void deleteDoc(doc(db, 'notifications', n.id)).catch((error) => {
+            console.error('Unable to delete notification:', error);
+            setRemoteError('تعذر حذف بعض الإشعارات.');
+          });
+        } else {
+          s.del[n.id] = true;
+        }
       }
     });
     saveNotifState(s);
@@ -126,7 +231,7 @@ export function NotificationsPage({ onNavigate }: NotificationsPageProps) {
   let currentDayGroup = -1;
 
   filteredList.forEach((n) => {
-    const g = getDayGroupKey(n.ts);
+    const g = getDayGroupKey(n.ts || Date.now());
     if (g !== currentDayGroup) {
       currentDayGroup = g;
       groupedByDay.push({
@@ -193,6 +298,8 @@ export function NotificationsPage({ onNavigate }: NotificationsPageProps) {
         })}
       </div>
 
+      {remoteError && <p role="alert" style={{ color: 'var(--err)' }}>{remoteError}</p>}
+
       {/* ── Notifications Output / Groups ── */}
       <div aria-live="polite">
         {filteredList.length === 0 ? (
@@ -245,7 +352,7 @@ export function NotificationsPage({ onNavigate }: NotificationsPageProps) {
                         <time>
                           <span
                             dangerouslySetInnerHTML={{
-                              __html: formatRelativeTime(n.ts),
+                              __html: formatRelativeTime(n.ts || Date.now()),
                             }}
                           />
                         </time>
@@ -259,6 +366,14 @@ export function NotificationsPage({ onNavigate }: NotificationsPageProps) {
                                 if (onNavigate) onNavigate('store', { openOrders: true });
                               } else if (n.href === '#store' || n.href === 'Store.html') {
                                 if (onNavigate) onNavigate('store');
+                              } else if (n.href === '#messages' && onNavigate && n.entityId) {
+                                onNavigate('messages', { conversationId: n.entityId });
+                              } else if (n.href === '#academy' && onNavigate && n.entityId) {
+                                onNavigate('academy', { id: n.entityId });
+                              } else if (n.href === '#profile' && onNavigate && n.entityId) {
+                                onNavigate('profile', { uid: n.entityId });
+                              } else if (n.href === '#bookings' && onNavigate) {
+                                onNavigate('bookings');
                               } else if (onNavigate) {
                                 onNavigate('home');
                               }

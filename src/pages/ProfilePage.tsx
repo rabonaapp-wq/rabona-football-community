@@ -1,9 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { collection, doc, getDoc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../lib/firebaseDb';
+import { startConversation } from '../lib/conversations';
 import { Icon } from '../components/Icons';
 import { Avatar } from '../components/Avatar';
+import { PlayerCardEvaluationForm } from '../components/PlayerCardEvaluationForm';
 import { PageId } from '../components/Navigation';
+import { ensureOwnerPlayerCard, PlayerAttributes } from '../lib/playerRatings';
+import fifaCardArtwork from '../../images/fifacard.png';
+import silverCardArtwork from '../../images/silver.png';
+import goldCardArtwork from '../../images/gold.png';
 import { useAuth } from '../context/AuthContext';
 import { compressImage } from '../utils/imageCompressor';
 
@@ -42,6 +48,7 @@ const stringsOf = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : [];
 
 const isVideoUrl = (url: string) => /\.(mp4|webm|mov|m4v)(?:$|[?#])/i.test(url);
+const OWNER_CARD_EMAIL = 'aamr222382@gmail.com';
 
 function dateFrom(value: unknown): Date | null {
   if (value instanceof Date) return value;
@@ -181,6 +188,8 @@ function RabonaPlayerCard({
   position,
   foot,
   rating,
+  manOfTheMatch,
+  ownerCardOverride,
   stats,
 }: {
   name: string;
@@ -188,6 +197,8 @@ function RabonaPlayerCard({
   position: string;
   foot: string;
   rating?: number;
+  manOfTheMatch: boolean;
+  ownerCardOverride: boolean;
   stats: { key: string; label: string; value?: number }[];
 }) {
   const preferredFoot = foot === 'يمنى' || foot.toLowerCase() === 'right'
@@ -196,12 +207,17 @@ function RabonaPlayerCard({
       ? 'يسرى'
       : '';
   const preferredFootCode = preferredFoot === 'يمنى' ? 'R' : preferredFoot === 'يسرى' ? 'L' : '—';
+  const cardTier = manOfTheMatch || ownerCardOverride ? 'base' : (rating ?? 60) >= 75 ? 'gold' : 'silver';
+  const cardArtwork = cardTier === 'gold'
+    ? goldCardArtwork
+    : cardTier === 'silver'
+      ? silverCardArtwork
+      : fifaCardArtwork;
 
   return (
-    <article className="rb-elite" aria-label={`بطاقة اللاعب ${name} — ${rating ?? '—'} ${position || '—'} — القدم المفضلة ${preferredFoot || 'غير محددة'}`}>
+    <article className={`rb-elite rb-elite--${cardTier}`} aria-label={`بطاقة اللاعب ${name} — ${rating ?? '—'} ${position || '—'} — القدم المفضلة ${preferredFoot || 'غير محددة'}`}>
       <div className="rb-elite__card">
-        <div className="rb-elite__slash" />
-        <div className="rb-elite__rim" />
+        <img className="rb-elite__art" src={cardArtwork} alt="" aria-hidden="true" />
         {photo ? (
           <img className="rb-elite__photo" src={photo} alt={name} />
         ) : (
@@ -214,7 +230,7 @@ function RabonaPlayerCard({
           <div className="rb-elite__mark" aria-label={`القدم ${preferredFoot || 'غير محددة'}`}>{preferredFootCode}</div>
         </div>
         <div className="rb-elite__name"><strong>{name}</strong></div>
-        <ul className="rb-elite__stats" dir="rtl">
+        <ul className="rb-elite__stats" dir="ltr">
           {stats.map((stat) => (
             <li key={stat.key}>
               <b>{stat.value ?? '—'}</b>
@@ -245,9 +261,58 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
   const [isLoadingOther, setIsLoadingOther] = useState(false);
   const [isSavingCardPhoto, setIsSavingCardPhoto] = useState(false);
   const [cardPhotoStatus, setCardPhotoStatus] = useState('');
+  const [messageDraft, setMessageDraft] = useState('');
+  const [messageError, setMessageError] = useState('');
+  const [isStartingConversation, setIsStartingConversation] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
+  const [publicCardData, setPublicCardData] = useState<DataRecord>({});
   const isOwnProfile = !viewUid || viewUid === authUser?.uid;
   const targetUid = isOwnProfile ? authUser?.uid : viewUid;
+  const isOwnerCardAccount = Boolean(
+    isOwnProfile &&
+    authUser?.emailVerified &&
+    authUser.email?.trim().toLowerCase() === OWNER_CARD_EMAIL
+  );
+
+  useEffect(() => {
+    if (!targetUid) {
+      setPublicCardData({});
+      return;
+    }
+
+    return onSnapshot(
+      doc(db, 'publicProfiles', targetUid),
+      (snapshot) => setPublicCardData(snapshot.exists() ? snapshot.data() : {}),
+      (error) => console.error('Unable to load public player card attributes:', error),
+    );
+  }, [targetUid]);
+
+  useEffect(() => {
+    if (!isOwnerCardAccount) return;
+    let active = true;
+    void ensureOwnerPlayerCard()
+      .then((result) => {
+        if (active) setPublicCardData((previous) => ({ ...previous, ...result }));
+      })
+      .catch((error) => console.error('Unable to apply the owner player card:', error));
+    return () => { active = false; };
+  }, [isOwnerCardAccount]);
+
+  const handleStartCoachConversation = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!targetUid || !messageDraft.trim() || isStartingConversation) return;
+    setIsStartingConversation(true);
+    setMessageError('');
+    try {
+      const result = await startConversation('coach', targetUid, messageDraft.trim());
+      onNavigate('messages', { conversationId: result.conversationId });
+    } catch (error) {
+      console.error('Unable to start coach conversation:', error);
+      setMessageError('تعذر إرسال طلب المحادثة. تأكد من تسجيل الدخول وحاول مرة أخرى.');
+    } finally {
+      setIsStartingConversation(false);
+    }
+  };
 
   const [userPosts, setUserPosts] = useState<ProfilePost[]>(() => cachedPosts(targetUid));
 
@@ -337,6 +402,9 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
     : stringOf(otherUser?.role) || 'player';
   const userRole: ProfileRole =
     roleValue === 'coach' || roleValue === 'academy' || roleValue === 'admin' ? roleValue : 'player';
+  const evaluatorRole = activeAccount === 'academy' ? 'academy' : userProfile?.role;
+  const canEvaluatePlayer = !isOwnProfile && userRole === 'player' && targetUid &&
+    (evaluatorRole === 'coach' || evaluatorRole === 'academy');
   const ownRoleData = userRole === 'academy'
     ? academyAccount
     : userRole === 'coach'
@@ -381,22 +449,34 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
         : 'مساحة الإدارة';
   const playerAge = isOwnProfile ? calculateAge(stringOf(roleData.dob)) : undefined;
   const playerNumber = numberOf(roleData.number);
-  const playerAttributes = recordOf(roleData.attributes || roleData.stats);
+  const playerAttributes = recordOf(publicCardData.attributes);
   const hasCoachFacts = Boolean(
     stringOf(roleData.license) ||
     stringOf(roleData.venues) ||
     (numberOf(roleData.experienceYears) ?? 0) > 0 ||
     (numberOf(roleData.ageMin) !== undefined && numberOf(roleData.ageMax) !== undefined)
   );
+  const ownerCardOverride = isOwnerCardAccount || publicCardData.ownerCardOverride === true;
+  const cardAttribute = (key: keyof PlayerAttributes) =>
+    ownerCardOverride ? 99 : numberOf(playerAttributes[key]) ?? 60;
   const playerCardStats = [
-    { key: 'pac', label: 'سرعة', value: numberOf(playerAttributes.pac) ?? numberOf(roleData.pac) },
-    { key: 'dri', label: 'مراوغة', value: numberOf(playerAttributes.dri) ?? numberOf(roleData.dri) },
-    { key: 'sho', label: 'تسديد', value: numberOf(playerAttributes.sho) ?? numberOf(roleData.sho) },
-    { key: 'def', label: 'دفاع', value: numberOf(playerAttributes.def) ?? numberOf(roleData.def) },
-    { key: 'pas', label: 'تمرير', value: numberOf(playerAttributes.pas) ?? numberOf(roleData.pas) },
-    { key: 'phy', label: 'بدنية', value: numberOf(playerAttributes.phy) ?? numberOf(roleData.phy) },
-  ]
-    .map((stat) => ({ ...stat, value: stat.value !== undefined && stat.value >= 0 ? stat.value : undefined }));
+    { key: 'pac', label: 'PAC', value: cardAttribute('pac') },
+    { key: 'dri', label: 'DRI', value: cardAttribute('dri') },
+    { key: 'sho', label: 'SHO', value: cardAttribute('sho') },
+    { key: 'def', label: 'DEF', value: cardAttribute('def') },
+    { key: 'pas', label: 'PAS', value: cardAttribute('pas') },
+    { key: 'phy', label: 'PHY', value: cardAttribute('phy') },
+  ];
+  const playerCardAttributes: PlayerAttributes = {
+    pac: playerCardStats[0].value ?? 60,
+    dri: playerCardStats[1].value ?? 60,
+    sho: playerCardStats[2].value ?? 60,
+    def: playerCardStats[3].value ?? 60,
+    pas: playerCardStats[4].value ?? 60,
+    phy: playerCardStats[5].value ?? 60,
+  };
+  const playerCardRating = ownerCardOverride ? 99 : numberOf(publicCardData.rating) ?? 60;
+  const showPlayerCard = userRole === 'player' || (isOwnProfile && ownerCardOverride);
   const coachSpecialties = stringsOf(roleData.specialties);
   const academyFeatures = stringsOf(roleData.categories);
   const academyFormerPlayers = stringsOf(roleData.formerPlayers);
@@ -679,6 +759,21 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
               >
                 استكشف الأكاديمية
               </button>
+            ) : userRole === 'coach' && userProfile?.role === 'player' && targetUid ? (
+              <form onSubmit={(event) => void handleStartCoachConversation(event)} style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                <input
+                  value={messageDraft}
+                  onChange={(event) => setMessageDraft(event.target.value)}
+                  maxLength={2000}
+                  placeholder="اكتب رسالتك للمدرب"
+                  aria-label="رسالتك للمدرب"
+                  style={{ minWidth: 180, flex: '1 1 220px' }}
+                />
+                <button type="submit" className="btn profile-primary-action" disabled={isStartingConversation || !messageDraft.trim()}>
+                  {isStartingConversation ? 'جارٍ الإرسال...' : 'مراسلة المدرب'}
+                </button>
+                {messageError && <p role="alert" style={{ color: 'var(--err)', width: '100%' }}>{messageError}</p>}
+              </form>
             ) : null}
           </div>
         </div>
@@ -770,7 +865,21 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
           </div>
 
           <aside className="profile-side-column">
-            {userRole === 'player' && (
+            {canEvaluatePlayer && (evaluatorRole === 'coach' || evaluatorRole === 'academy') && (
+              <PlayerCardEvaluationForm
+                key={targetUid}
+                playerUid={targetUid}
+                evaluatorRole={evaluatorRole}
+                attributes={playerCardAttributes}
+                onSaved={(result) => setPublicCardData((previous) => ({
+                  ...previous,
+                  attributes: result.attributes,
+                  rating: result.rating,
+                  manOfTheMatch: result.manOfTheMatch,
+                }))}
+              />
+            )}
+            {showPlayerCard && (
               <>
                 {isOwnProfile && (
                   <div className="profile-card-photo-upload">
@@ -793,7 +902,9 @@ export function ProfilePage({ onNavigate, viewUid }: ProfilePageProps) {
                   photo={cardPhotoURL}
                   position={playerPosition}
                   foot={stringOf(roleData.foot)}
-                  rating={numberOf(roleData.rating)}
+                  rating={playerCardRating}
+                  manOfTheMatch={publicCardData.manOfTheMatch === true}
+                  ownerCardOverride={ownerCardOverride}
                   stats={playerCardStats}
                 />
               </>
